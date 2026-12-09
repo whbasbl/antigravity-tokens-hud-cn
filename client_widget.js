@@ -1,6 +1,131 @@
 (() => {
   const SETTINGS_LABELS = ["Settings", "设置", "設定", "設置"];
 
+  // Supplementary zh-CN patch for Settings tabs (Appearance / Models / Environments)
+  // Scoped strictly to [role="dialog"] and active only when Chinese UI is detected.
+  const SETTINGS_ZH_MAP = {
+    // 通用设置
+    "Search settings": "搜索设置",
+    "Delete All Data": "删除全部数据",
+    // 外观 (Appearance)
+    "Font size": "字体大小",
+    "Seasonal touches": "节日彩蛋",
+    "Small holiday details through Jan 1": "元旦前展示的小节日装饰细节",
+    "Agent emotes": "智能体表情动效",
+    "Play hover and status emotes on agent avatars": "在智能体头像上播放悬停与状态表情动效",
+    // 模型 (Models)
+    "Upgrade to AI Ultra": "升级至 AI Ultra",
+    "Model Credits": "模型积分",
+    "Orchestrator Settings": "编排器设置",
+    "Choose the models Orchestrator uses. A larger, smarter orchestrator model with a faster, cheaper executor gives high quality for fewer tokens.":
+      "选择编排器使用的模型。更强的大模型负责规划、更快更省的模型负责执行，可用更少 Token 获得高质量结果。",
+    "Model selection": "模型选择",
+    "Default uses server-managed routing and Orchestrator quota. Custom pins specific models for orchestration and execution.":
+      "默认使用服务端托管路由与编排器额度；自定义可为编排与执行分别指定模型。",
+    "Orchestrator Model": "编排器模型",
+    "Plans the work, makes design decisions, and reviews the result. Pick a top-tier model. You can also pick one per conversation from the Orchestrator row in the model menu.":
+      "负责规划任务、制定设计决策并审查结果。建议选择旗舰模型；也可在模型菜单的 Orchestrator 行按对话单独指定。",
+    "Executor Model": "执行器模型",
+    "Carries out the plan: searches, edits, builds, and tests. Pick a faster, cheaper model.":
+      "负责落实计划：搜索、编辑、构建与测试。建议选择更快、更经济的模型。",
+    "API Keys": "API 密钥",
+    "your Google AI Studio key": "您的 Google AI Studio 密钥",
+    "to use Gemini models at API pricing for chats on this computer.":
+      "以按 API 价格在此电脑的对话中使用 Gemini 模型。",
+    "Gemini API Key": "Gemini API 密钥",
+    "Enter API key": "输入 API 密钥",
+    // 环境 (Environments)
+    "Configure global network secrets and environment variables for your remote environments.":
+      "为远程环境配置全局网络密钥与环境变量。",
+    "Network secrets": "网络密钥",
+    "+ Add secret": "+ 添加密钥",
+    "Never exposed inside your environment. Injected by the proxy only on requests to allowed hosts.":
+      "不会暴露给环境内部代码，仅由代理在向允许的主机发起请求时自动注入。",
+    "No global network secrets saved yet.": "尚未保存任何全局网络密钥。",
+    "No network secrets saved for this project yet.": "该项目尚未保存任何网络密钥。",
+    "Environment variables": "环境变量",
+    "+ Add variable": "+ 添加变量",
+    "Available directly inside your environment. Code running in the environment can read these values.":
+      "在环境内部直接可用，环境中运行的代码可以读取这些变量值。",
+    "No global environment variables saved yet.": "尚未保存任何全局环境变量。",
+    "No environment variables saved for this project yet.": "该项目尚未保存任何环境变量。",
+    "Add Network Secret": "添加网络密钥",
+    "Add Environment Variable": "添加环境变量",
+    "Allowed hosts": "允许的主机",
+    "At least one host is required (comma-separated). Leaving this empty does not allow all hosts.":
+      "至少需要填写一个主机名（英文逗号分隔）。留空不会放行所有主机。",
+    "Header name": "请求头名称",
+    "Cookie name": "Cookie 名称",
+    "Query param": "查询参数名",
+    // 自动化 (Automations / sidecars-view)
+    "Connect an account so the agent can run automations while you're offline.":
+      "连接账号后，智能体即可在您离线时运行自动化任务。",
+    "Refreshing credentials...": "正在刷新凭据...",
+    "Connect": "连接",
+    "Set up or change a remote automation in chat": "在对话中创建或修改远程自动化",
+    "Describe what should run and when — the agent will ask any follow-up questions and configure the schedule for you.":
+      "描述需要执行的任务与时间——智能体会补充询问细节并为您配置定时计划。",
+    "Set up in chat": "在对话中配置",
+    "No automations yet": "暂无自动化任务",
+    "Run a prompt on a schedule, like a morning summary of yesterday's changes. Runs show up here.":
+      "按定时计划自动运行提示词（例如每天早上汇总昨天的改动），运行记录会显示在这里。",
+    "Sidecar feature is not available.": "当前不可用自动化功能。"
+  };
+
+  const SETTINGS_ZH_PATTERNS = [
+    [
+      /^Connect an account for (.+?) so the agent can run automations while you're offline\.$/,
+      "连接 $1 账号后，智能体即可在您离线时运行自动化任务。"
+    ],
+    [
+      /^No automations match [“"](.+?)[”"]\.$/,
+      "没有匹配“$1”的自动化任务。"
+    ]
+  ];
+
+  function translateZhText(normalized) {
+    if (SETTINGS_ZH_MAP[normalized]) return SETTINGS_ZH_MAP[normalized];
+    for (const [re, tpl] of SETTINGS_ZH_PATTERNS) {
+      if (re.test(normalized)) return normalized.replace(re, tpl);
+    }
+    return null;
+  }
+
+  function isChineseUiActive() {
+    if (window.__antigravityZhPatchInstalled) return true;
+    try {
+      const sb = findSettingsButton();
+      if (sb && /设置|設定|設置/.test(sb.textContent || "")) return true;
+    } catch (_) {}
+    return false;
+  }
+
+  function applySettingsZhPatch() {
+    if (!isChineseUiActive()) return;
+    const roots = document.querySelectorAll('[role="dialog"], [data-testid="sidecars-view"]');
+    if (!roots.length) return;
+    for (const root of roots) {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        const raw = node.nodeValue;
+        if (!raw || !/[A-Za-z]/.test(raw)) continue;
+        const normalized = raw.replace(/\s+/g, " ").trim();
+        const mapped = translateZhText(normalized);
+        if (mapped) {
+          const lead = /^\s/.test(raw) ? " " : "";
+          const trail = /\s$/.test(raw) ? " " : "";
+          node.nodeValue = lead + mapped + trail;
+        }
+      }
+      for (const el of root.querySelectorAll("input[placeholder], textarea[placeholder]")) {
+        const ph = el.getAttribute("placeholder");
+        const mapped = ph ? translateZhText(ph.trim()) : null;
+        if (mapped) el.setAttribute("placeholder", mapped);
+      }
+    }
+  }
+
   function getActiveConvId() {
     try {
       // 1. TanStack Router state
@@ -735,6 +860,7 @@
       <!-- 2. 动态模型额度组 -->
       ${quotaBlocksHtml}
     `;
+    applySettingsZhPatch();
   };
 
   if (!window.__AGY_LISTENER_SET__) {
@@ -761,7 +887,30 @@
     }, 100);
   }
 
+  window.__AGY_APPLY_ZH_PATCH__ = applySettingsZhPatch;
+
+  try {
+    if (window.__AGY_ZH_OBSERVER__) window.__AGY_ZH_OBSERVER__.disconnect();
+  } catch (_) {}
+  {
+    let zhRaf = 0;
+    const scheduleZh = () => {
+      if (zhRaf) return;
+      zhRaf = requestAnimationFrame(() => {
+        zhRaf = 0;
+        if (window.__AGY_APPLY_ZH_PATCH__) window.__AGY_APPLY_ZH_PATCH__();
+      });
+    };
+    window.__AGY_ZH_OBSERVER__ = new MutationObserver(() => {
+      if (document.querySelector('[role="dialog"], [data-testid="sidecars-view"]')) scheduleZh();
+    });
+    if (document.body) {
+      window.__AGY_ZH_OBSERVER__.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
   if (window.__AGY_RENDER__) {
     window.__AGY_RENDER__();
   }
+  applySettingsZhPatch();
 })();
