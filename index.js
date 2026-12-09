@@ -28,95 +28,214 @@ function nextCdpId() {
   return cdpMessageId;
 }
 
-// Map of pageId -> { ws, injected: boolean, scriptMtime: number, url: string }
+// Map of pageId -> { ws, verified: boolean, injected: boolean, scriptMtime: number, probeId: number|null, lastProbeAt: number, url: string }
 const activePages = new Map();
-let currentPort = null;
+let verifiedTarget = null; // { port, pid, exe, verifiedAt }
+let lastVerifyAttemptAt = 0;
 let isUpdating = false;
 
-// Common local CDP ports (covers antigravity-hans 58321-58325 and default 9222)
-const CANDIDATE_PORTS = [58321, 58322, 58323, 58324, 58325, 9222];
-let lastCmdlineScanAt = 0;
-
-async function probePort(port) {
+function readDevToolsActivePort() {
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(500) });
-    return res.ok;
+    if (!fs.existsSync(DEVTOOLS_FILE)) return null;
+    const content = fs.readFileSync(DEVTOOLS_FILE, "utf8").trim().split("\n");
+    if (content.length >= 1 && content[0]) {
+      const p = parseInt(content[0].trim(), 10);
+      if (p > 0 && p <= 65535) return p;
+    }
+  } catch (_) {}
+  return null;
+}
+
+/**
+ * OS-level verified discovery:
+ * Never blindly trust a port number (e.g. 9222/58321).
+ * Only returns a loopback TCP listening port whose owning OS process is verified
+ * to be a genuine Antigravity binary (Google LLC code-signed on Windows/macOS)
+ * launched with --remote-debugging-port.
+ */
+function discoverVerifiedAntigravityPort() {
+  return new Promise((resolve) => {
+    const dtPort = readDevToolsActivePort();
+
+    if (process.platform === "win32") {
+      const psScript = `
+$dtPort = ${dtPort ? Number(dtPort) : 0}
+$netLines = netstat.exe -ano -p tcp 2>$null
+if (-not $netLines) { return }
+$listeners = @()
+foreach ($line in $netLines) {
+  if ($line -match '^\\s*TCP\\s+(127\\.0\\.0\\.1|\\[::1\\]):(\\d+)\\s+\\S+\\s+LISTENING\\s+(\\d+)\\s*$') {
+    $listeners += [PSCustomObject]@{ LocalPort = [int]$Matches[2]; OwningProcess = [int]$Matches[3] }
+  }
+}
+if ($listeners.Count -eq 0) { return }
+$procs = @{}
+Get-CimInstance Win32_Process -Filter "Name='Antigravity.exe'" -ErrorAction SilentlyContinue | ForEach-Object { $procs[[int]$_.ProcessId] = $_ }
+$sigCache = @{}
+foreach ($l in $listeners) {
+  if (-not $procs.ContainsKey($l.OwningProcess)) { continue }
+  $p = $procs[$l.OwningProcess]
+  $cmd = [string]$p.CommandLine
+  if (-not $cmd -or $cmd -match 'antigravity-tokens-hud') { continue }
+  $portMatch = $false
+  if ($cmd -match '--remote-debugging-port=(\\d+)') {
+    $cmdPort = [int]$Matches[1]
+    if ($cmdPort -eq $l.LocalPort) { $portMatch = $true }
+    elseif ($cmdPort -eq 0 -and $dtPort -gt 0 -and $l.LocalPort -eq $dtPort) { $portMatch = $true }
+  } elseif ($dtPort -gt 0 -and $l.LocalPort -eq $dtPort) {
+    $portMatch = $true
+  }
+  if (-not $portMatch) { continue }
+  $exe = [string]$p.ExecutablePath
+  if (-not $exe -or -not (Test-Path $exe)) { continue }
+  if (-not $sigCache.ContainsKey($exe)) {
+    try {
+      $sig = Get-AuthenticodeSignature -FilePath $exe -ErrorAction Stop
+      $sigCache[$exe] = ($sig.Status -eq 'Valid' -and [string]$sig.SignerCertificate.Subject -match 'Google LLC')
+    } catch {
+      $sigCache[$exe] = $false
+    }
+  }
+  if ($sigCache[$exe]) {
+    [PSCustomObject]@{ port = [int]$l.LocalPort; pid = [int]$l.OwningProcess; exe = $exe } | ConvertTo-Json -Compress
+    break
+  }
+}
+`;
+      const encoded = Buffer.from(psScript, "utf16le").toString("base64");
+      const child = execFile(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        { timeout: 8000, windowsHide: true },
+        (err, stdout) => {
+          if (err || !stdout || !stdout.trim()) return resolve(null);
+          try {
+            const parsed = JSON.parse(stdout.trim());
+            if (parsed && Number.isInteger(parsed.port) && parsed.port > 0) {
+              return resolve({ port: parsed.port, pid: parsed.pid, exe: parsed.exe, verifiedAt: Date.now() });
+            }
+          } catch (_) {}
+          resolve(null);
+        }
+      );
+      if (child.stdin) child.stdin.end();
+      return;
+    }
+
+    // macOS / Linux: verify loopback TCP listener via lsof + ps (+ codesign on macOS)
+    const shScript = `
+DT_PORT="${dtPort ? Number(dtPort) : 0}"
+lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | awk '/127\\.0\\.0\\.1:|\\[::1\\]:/ {print $2, $9}' | while read -r PID ADDR; do
+  PORT="\${ADDR##*:}"
+  case "$PORT" in ''|*[!0-9]*) continue ;; esac
+  CMD="$(ps -p "$PID" -o args= 2>/dev/null || true)"
+  case "$CMD" in
+    *antigravity-tokens-hud*) continue ;;
+    *[Aa]ntigravity*) ;;
+    *) continue ;;
+  esac
+  MATCH=0
+  case "$CMD" in
+    *"--remote-debugging-port=$PORT"*) MATCH=1 ;;
+    *"--remote-debugging-port=0"*) [ "$DT_PORT" = "$PORT" ] && MATCH=1 ;;
+  esac
+  [ "$MATCH" = "0" ] && [ "$DT_PORT" = "$PORT" ] && MATCH=1
+  [ "$MATCH" = "1" ] || continue
+  if [ "$(uname -s)" = "Darwin" ]; then
+    APP_PATH="$(echo "$CMD" | sed -n 's|^\\(.*\\.app\\)/Contents/.*|\\1|p')"
+    [ -n "$APP_PATH" ] || continue
+    codesign --verify --deep --strict "$APP_PATH" >/dev/null 2>&1 || continue
+    codesign -dvv "$APP_PATH" 2>&1 | grep -q "Google LLC" || continue
+  fi
+  printf '{"port":%s,"pid":%s}\n' "$PORT" "$PID"
+  break
+done
+`;
+    execFile("/bin/sh", ["-c", shScript], { timeout: 5000 }, (err, stdout) => {
+      if (err || !stdout || !stdout.trim()) return resolve(null);
+      try {
+        const parsed = JSON.parse(stdout.trim().split("\n")[0]);
+        if (parsed && Number.isInteger(parsed.port) && parsed.port > 0) {
+          return resolve({ port: parsed.port, pid: parsed.pid, exe: "antigravity", verifiedAt: Date.now() });
+        }
+      } catch (_) {}
+      resolve(null);
+    });
+  });
+}
+
+async function verifyCdpEndpoint(port) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(800) });
+    if (!res.ok) return false;
+    const ver = await res.json();
+    const browser = String(ver?.Browser || "");
+    const ua = String(ver?.["User-Agent"] || "");
+    // Must report Antigravity (Electron) in User-Agent or Browser header
+    return /Antigravity\//i.test(ua) || /Antigravity/i.test(browser);
   } catch (_) {
     return false;
   }
 }
 
-function discoverProcessCdpPorts() {
-  return new Promise((resolve) => {
-    const now = Date.now();
-    if (now - lastCmdlineScanAt < 10000) return resolve([]);
-    lastCmdlineScanAt = now;
-
-    const parsePorts = (text) => {
-      const ports = new Set();
-      const re = /--remote-debugging-port=(\d{2,5})/g;
-      let m;
-      while ((m = re.exec(text || "")) !== null) {
-        const p = parseInt(m[1], 10);
-        if (p > 0 && p <= 65535) ports.add(p);
-      }
-      return Array.from(ports);
-    };
-
-    if (process.platform === "win32") {
-      execFile(
-        "powershell.exe",
-        [
-          "-NoProfile",
-          "-NonInteractive",
-          "-Command",
-          "(Get-CimInstance Win32_Process -Filter \"Name='Antigravity.exe'\" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty CommandLine) -join \"`n\""
-        ],
-        { timeout: 3000, windowsHide: true },
-        (err, stdout) => resolve(err ? [] : parsePorts(stdout))
-      );
-      return;
+async function getVerifiedDevToolsTarget() {
+  const now = Date.now();
+  // Reuse cached verified target for up to 15s if endpoint still responds;
+  // periodically re-verify OS PID & signature to detect port takeover.
+  if (verifiedTarget && now - verifiedTarget.verifiedAt < 15000) {
+    if (await verifyCdpEndpoint(verifiedTarget.port)) {
+      return verifiedTarget;
     }
+    verifiedTarget = null;
+  }
 
-    execFile("ps", ["-axo", "command"], { timeout: 2500 }, (err, stdout) => {
-      if (err || !stdout) return resolve([]);
-      const relevant = stdout
-        .split("\n")
-        .filter(line => /antigravity/i.test(line) && line.includes("--remote-debugging-port="))
-        .join("\n");
-      resolve(parsePorts(relevant));
-    });
-  });
+  // Avoid hammering OS process/signature checks more than once every 3s
+  if (now - lastVerifyAttemptAt < 3000) {
+    return verifiedTarget;
+  }
+  lastVerifyAttemptAt = now;
+
+  const found = await discoverVerifiedAntigravityPort();
+  if (found && await verifyCdpEndpoint(found.port)) {
+    verifiedTarget = found;
+    return verifiedTarget;
+  }
+
+  verifiedTarget = null;
+  return null;
 }
 
-async function getDevToolsInfo() {
-  if (fs.existsSync(DEVTOOLS_FILE)) {
-    try {
-      const content = fs.readFileSync(DEVTOOLS_FILE, "utf8").trim().split("\n");
-      if (content.length >= 1 && content[0]) {
-        const port = parseInt(content[0].trim(), 10);
-        if (await probePort(port)) return { port };
-      }
-    } catch (_) {}
+function isSafeLoopbackWsUrl(rawUrl, expectedPort) {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== "ws:") return false;
+    if (u.hostname !== "127.0.0.1" && u.hostname !== "localhost" && u.hostname !== "[::1]") return false;
+    if (Number(u.port) !== Number(expectedPort)) return false;
+    if (!u.pathname.startsWith("/devtools/page/")) return false;
+    return true;
+  } catch (_) {
+    return false;
   }
-  if (currentPort && await probePort(currentPort)) return { port: currentPort };
-  for (const port of CANDIDATE_PORTS) {
-    if (await probePort(port)) return { port };
-  }
-  const dynamicPorts = await discoverProcessCdpPorts();
-  for (const port of dynamicPorts) {
-    if (await probePort(port)) return { port };
-  }
-  return null;
 }
 
 async function listAntigravityPages(port) {
   try {
     const res = await fetch(`http://127.0.0.1:${port}/json`, { signal: AbortSignal.timeout(1500) });
+    if (!res.ok) return [];
     const list = await res.json();
-    return list.filter(
-      p => p.type === "page" && p.url && (p.url.includes("127.0.0.1") || p.url.includes("localhost") || p.url.includes("antigravity"))
-    );
+    if (!Array.isArray(list)) return [];
+    return list.filter(p => {
+      if (p.type !== "page" || !p.url || !p.webSocketDebuggerUrl) return false;
+      if (!isSafeLoopbackWsUrl(p.webSocketDebuggerUrl, port)) return false;
+      try {
+        const pageUrl = new URL(p.url);
+        const isLoopback = pageUrl.hostname === "127.0.0.1" || pageUrl.hostname === "localhost";
+        const isAgyScheme = pageUrl.protocol === "antigravity:";
+        return isLoopback || isAgyScheme;
+      } catch (_) {
+        return false;
+      }
+    });
   } catch (_) {
     return [];
   }
@@ -143,6 +262,33 @@ function fetchTokenStats() {
   });
 }
 
+// Zero-payload read-only identity probe: verify the page is genuinely Antigravity UI
+// before ever sending window.__AGY_DATA__ or injecting client_widget.js.
+const IDENTITY_PROBE_EXPR = `(() => {
+  try {
+    const hasRouter = Boolean(window.__TSR_ROUTER__ && window.__TSR_ROUTER__.state);
+    const hasAgyDom = Boolean(document.querySelector(".agy-button, [data-cascade-id], .bg-sidebar"));
+    return hasRouter && hasAgyDom;
+  } catch (_) {
+    return false;
+  }
+})()`;
+
+function sendIdentityProbe(entry) {
+  if (!entry || entry.ws.readyState !== WebSocket.OPEN) return;
+  const id = nextCdpId();
+  entry.probeId = id;
+  entry.lastProbeAt = Date.now();
+  entry.ws.send(JSON.stringify({
+    id,
+    method: "Runtime.evaluate",
+    params: {
+      expression: IDENTITY_PROBE_EXPR,
+      returnByValue: true
+    }
+  }));
+}
+
 function connectPageWebSocket(page) {
   return new Promise((resolve) => {
     let resolved = false;
@@ -157,13 +303,23 @@ function connectPageWebSocket(page) {
 
     try {
       ws = new WebSocket(page.webSocketDebuggerUrl);
-      const entry = { ws, injected: false, scriptMtime: 0, pageId: page.id, url: page.url };
+      const entry = {
+        ws,
+        verified: false,
+        injected: false,
+        scriptMtime: 0,
+        probeId: null,
+        lastProbeAt: 0,
+        pageId: page.id,
+        url: page.url
+      };
 
       ws.onopen = () => {
         if (!resolved) {
           resolved = true;
           clearTimeout(timer);
           activePages.set(page.id, entry);
+          sendIdentityProbe(entry);
           resolve(entry);
         }
       };
@@ -171,9 +327,18 @@ function connectPageWebSocket(page) {
       ws.onmessage = (msg) => {
         try {
           const data = JSON.parse(msg.data);
+          if (entry.probeId && data.id === entry.probeId) {
+            entry.probeId = null;
+            if (data.result?.result?.value === true) {
+              entry.verified = true;
+            } else {
+              entry.verified = false;
+            }
+          }
           if (data.error) {
             const msgText = data.error.message || "";
             if (msgText.includes("execution context") || msgText.includes("detached") || msgText.includes("Target closed")) {
+              entry.verified = false;
               entry.injected = false;
               try { ws.close(); } catch (_) {}
               activePages.delete(page.id);
@@ -204,29 +369,33 @@ function connectPageWebSocket(page) {
   });
 }
 
+let activePort = null;
+
+function closeAllPages() {
+  for (const [, entry] of activePages) {
+    try { entry.ws.close(); } catch (_) {}
+  }
+  activePages.clear();
+}
+
 async function updateLoop() {
   if (isUpdating) return;
   isUpdating = true;
 
   try {
-    const info = await getDevToolsInfo();
-    if (!info) {
-      for (const [, entry] of activePages) {
-        try { entry.ws.close(); } catch (_) {}
-      }
-      activePages.clear();
+    const target = await getVerifiedDevToolsTarget();
+    if (!target) {
+      closeAllPages();
+      activePort = null;
       return;
     }
 
-    if (currentPort !== info.port) {
-      currentPort = info.port;
-      for (const [, entry] of activePages) {
-        try { entry.ws.close(); } catch (_) {}
-      }
-      activePages.clear();
+    if (activePort !== target.port) {
+      activePort = target.port;
+      closeAllPages();
     }
 
-    const pages = await listAntigravityPages(currentPort);
+    const pages = await listAntigravityPages(activePort);
     const currentPageIds = new Set(pages.map(p => p.id));
 
     for (const [id, entry] of activePages) {
@@ -244,10 +413,17 @@ async function updateLoop() {
           activePages.delete(page.id);
         }
         await connectPageWebSocket(page);
+      } else if (!existing.verified && Date.now() - existing.lastProbeAt > 3000) {
+        sendIdentityProbe(existing);
       }
     }
 
-    if (activePages.size === 0) return;
+    // Only fetch and transmit token stats if at least one page passed BOTH
+    // OS-level Antigravity PID/signature check AND in-page DOM identity probe.
+    const verifiedEntries = Array.from(activePages.values()).filter(
+      e => e.verified && e.ws.readyState === WebSocket.OPEN
+    );
+    if (verifiedEntries.length === 0) return;
 
     const stats = await fetchTokenStats();
     if (!stats) return;
@@ -262,9 +438,7 @@ async function updateLoop() {
 
     const payload = JSON.stringify(stats);
 
-    for (const [, entry] of activePages) {
-      if (entry.ws.readyState !== WebSocket.OPEN) continue;
-
+    for (const entry of verifiedEntries) {
       const scriptChanged = entry.scriptMtime !== scriptMtime;
       let evalCode = "";
       if (!entry.injected || scriptChanged) {
@@ -301,6 +475,6 @@ async function updateLoop() {
   }
 }
 
-console.log("[Antigravity Tokens HUD CN] Daemon running. Monitoring Antigravity DevTools...");
+console.log("[Antigravity Tokens HUD CN] Daemon running (strict process + page identity verification enabled).");
 setInterval(updateLoop, 1000);
 updateLoop();

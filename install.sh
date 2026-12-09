@@ -64,4 +64,4 @@ else
 fi
 
 echo ""
-echo "安装完成！请确保 Antigravity 开启本地调试端口（例如 --remote-debugging-port=9222）启动。"
+echo "安装完成！请使用 --remote-debugging-address=127.0.0.1 --remote-debugging-port=<随机高端口> 启动 Antigravity（不建议使用固定 9222 端口）。"

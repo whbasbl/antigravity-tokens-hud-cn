@@ -1,9 +1,10 @@
 ' Antigravity Tokens HUD CN - Windows One-Click Launcher
 ' 1) Ensures the independent node.exe HUD daemon is running (never uses Antigravity.exe as Node)
-' 2) Launches antigravity-hans (if installed) or official Antigravity with --remote-debugging-port=9222
+' 2) Launches antigravity-hans (if installed) or official Antigravity bound strictly to 127.0.0.1
+'    on a randomized high port (avoiding well-known fixed port 9222).
 Option Explicit
 Dim sh, fso, wmi, procs, home, localApp, pf, pf86
-Dim hudScript, nodeExe, hansDir, hansExe, agyExe, onlyHud
+Dim hudScript, nodeExe, hansDir, hansExe, agyExe, onlyHud, randPort
 
 Set sh = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
@@ -39,7 +40,7 @@ End If
 
 If onlyHud Then WScript.Quit 0
 
-' 2. Prefer antigravity-hans if installed; otherwise launch official Antigravity with local CDP port
+' 2. Prefer antigravity-hans if installed; otherwise launch official Antigravity on 127.0.0.1 + random high port
 hansDir = localApp & "\Programs\antigravity-hans"
 hansExe = hansDir & "\antigravity-hans.exe"
 If fso.FileExists(hansExe) Then
@@ -51,6 +52,8 @@ End If
 agyExe = localApp & "\Programs\antigravity\Antigravity.exe"
 If Not fso.FileExists(agyExe) Then agyExe = pf & "\Antigravity\Antigravity.exe"
 If fso.FileExists(agyExe) Then
+  Randomize
+  randPort = Int((61999 - 51000 + 1) * Rnd + 51000)
   sh.CurrentDirectory = fso.GetParentFolderName(agyExe)
-  sh.Run """" & agyExe & """ --remote-debugging-port=9222", 1, False
+  sh.Run """" & agyExe & """ --remote-debugging-address=127.0.0.1 --remote-debugging-port=" & CStr(randPort), 1, False
 End If
