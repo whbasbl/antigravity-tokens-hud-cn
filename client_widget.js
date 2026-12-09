@@ -1,0 +1,720 @@
+(() => {
+  const SETTINGS_LABELS = ["Settings", "设置", "設定", "設置"];
+
+  function getActiveConvId() {
+    try {
+      // 1. TanStack Router state
+      if (window.__TSR_ROUTER__?.state) {
+        const matches = window.__TSR_ROUTER__.state.matches || [];
+        for (let i = matches.length - 1; i >= 0; i--) {
+          const cid = matches[i]?.params?.cascadeId || matches[i]?.params?.conversationId;
+          if (cid) return cid;
+        }
+        const pathname = window.__TSR_ROUTER__.state.location?.pathname || "";
+        const parts = pathname.split("/");
+        const idx = parts.indexOf("c");
+        if (idx !== -1 && parts[idx + 1]) return parts[idx + 1];
+      }
+
+      // 2. Main chat view container in DOM
+      const mainChat = document.querySelector('div:not([data-testid="conversation-row-sidebar"])[data-cascade-id]');
+      if (mainChat) {
+        const id = mainChat.getAttribute("data-cascade-id");
+        if (id) return id;
+      }
+
+      // 3. Currently selected row in sidebar
+      const selRow =
+        document.querySelector('[data-selected="true"][data-cascade-id]') ||
+        document.querySelector('[data-selected="true"]');
+      if (selRow) {
+        const id = selRow.getAttribute("data-cascade-id");
+        if (id) return id;
+      }
+
+      // 4. URL pathname (/c/<id>)
+      const parts = window.location.pathname.split("/");
+      const idx = parts.indexOf("c");
+      if (idx !== -1 && parts[idx + 1]) return parts[idx + 1];
+
+      // 5. Fallback: any element with data-cascade-id
+      const anyChat = document.querySelector("[data-cascade-id]");
+      if (anyChat) {
+        const id = anyChat.getAttribute("data-cascade-id");
+        if (id) return id;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function getActiveModelName() {
+    try {
+      const modelRe = /(Gemini\s+[\d.]+\s+[A-Za-z0-9-]+|Claude\s+[A-Za-z0-9.\s-]+|GPT[-\s][\w.-]+|Orchestrator\s*\([^)]+\)|DeepSeek[\w\s.-]*|o[1-9][-\w]*)/i;
+      const btns = Array.from(document.querySelectorAll('button, [role="button"]')).filter(b => {
+        const txt = (b.innerText || b.textContent || "").trim();
+        if (!txt || txt.length > 80 || !modelRe.test(txt)) return false;
+        const r = b.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
+      // Prefer composer model selector in main area (right of sidebar, lower half)
+      const scored = btns
+        .map(b => {
+          const r = b.getBoundingClientRect();
+          let score = 0;
+          if (r.left > 260) score += 2;
+          if (r.top > window.innerHeight * 0.45) score += 2;
+          return { b, score };
+        })
+        .sort((a, b) => b.score - a.score);
+      const picked = scored[0]?.b;
+      if (picked) {
+        const txt = (picked.innerText || picked.textContent || "").replace(/\s+/g, " ").trim();
+        const m = txt.match(modelRe);
+        if (m) {
+          return m[1]
+            .replace(/\s+(Extra\s+High|XHigh|High|Medium|Low|Fast|Thinking)$/i, "")
+            .trim()
+            .toLowerCase()
+            .replace(/\s+/g, "-");
+        }
+        return txt.split(" ")[0].toLowerCase();
+      }
+    } catch (_) {}
+    return "当前会话";
+  }
+
+  function fmtK(n) {
+    if (!n || n <= 0) return "0";
+    if (n >= 1000000) return (n / 1000000).toFixed(1) + "M";
+    if (n >= 1000) return Math.round(n / 1000) + "k";
+    return String(n);
+  }
+
+  function formatResetTime(seconds) {
+    if (!seconds) return "";
+    const sec = parseInt(String(seconds), 10);
+    if (isNaN(sec)) return "";
+    const diff = sec - Math.floor(Date.now() / 1000);
+    if (diff <= 0) return "即将重置";
+    const days = Math.floor(diff / 86400);
+    const hours = Math.floor((diff % 86400) / 3600);
+    const mins = Math.floor((diff % 3600) / 60);
+    if (days > 0) return `${days}天${hours}小时`;
+    if (hours > 0) return `${hours}小时${mins}分`;
+    return `${mins}分钟`;
+  }
+
+  function escapeHtml(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function parseRgbLuminance(colorStr) {
+    if (!colorStr || typeof colorStr !== "string") return null;
+    const m = colorStr.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+    if (!m) return null;
+    const alpha = m[4] !== undefined ? parseFloat(m[4]) : 1;
+    if (alpha <= 0.05) return null;
+    return 0.299 * Number(m[1]) + 0.587 * Number(m[2]) + 0.114 * Number(m[3]);
+  }
+
+  function detectThemePalette(refEl) {
+    let isDark = false;
+    try {
+      let el = refEl;
+      let lum = null;
+      for (let i = 0; i < 8 && el && lum == null; i++) {
+        lum = parseRgbLuminance(getComputedStyle(el).backgroundColor);
+        el = el.parentElement;
+      }
+      if (lum == null) lum = parseRgbLuminance(getComputedStyle(document.body).backgroundColor);
+      if (lum == null) lum = parseRgbLuminance(getComputedStyle(document.documentElement).backgroundColor);
+      if (lum != null) {
+        isDark = lum < 128;
+      } else {
+        isDark =
+          document.documentElement.classList.contains("dark") ||
+          window.matchMedia?.("(prefers-color-scheme: dark)")?.matches ||
+          false;
+      }
+    } catch (_) {}
+
+    if (isDark) {
+      return {
+        mode: "dark",
+        bg: "#18181b",
+        border: "#3f3f46",
+        borderHover: "#a1a1aa",
+        dividerStrong: "#3f3f46",
+        dividerSoft: "#27272a",
+        text: "#f4f4f5",
+        barFill: "#f4f4f5",
+        barTrack: "#3f3f46",
+        badgeBg: "#27272a",
+        badgeBorder: "#71717a",
+        badgeText: "#f4f4f5",
+        gradient:
+          "background: linear-gradient(90deg, #fb7185, #fb923c, #34d399, #60a5fa, #c084fc); -webkit-background-clip: text; background-clip: text; color: transparent; -webkit-text-fill-color: transparent;"
+      };
+    }
+
+    return {
+      mode: "light",
+      bg: "#ffffff",
+      border: "#d4d4d8",
+      borderHover: "#000000",
+      dividerStrong: "#d4d4d8",
+      dividerSoft: "#e4e4e7",
+      text: "#000000",
+      barFill: "#000000",
+      barTrack: "#d4d4d8",
+      badgeBg: "#e4e4e7",
+      badgeBorder: "#000000",
+      badgeText: "#000000",
+      gradient:
+        "background: linear-gradient(90deg, #e11d48, #ea580c, #059669, #2563eb, #7c3aed); -webkit-background-clip: text; background-clip: text; color: transparent; -webkit-text-fill-color: transparent;"
+    };
+  }
+
+  function findSettingsButton() {
+    const candidates = Array.from(document.querySelectorAll('button, a, [role="button"]')).filter(el => {
+      if (el.closest("#antigravity-token-widget")) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0 || r.left > 360) return false;
+      const label = [
+        el.innerText || "",
+        el.textContent || "",
+        el.getAttribute("aria-label") || "",
+        el.getAttribute("title") || ""
+      ].join(" ");
+      return SETTINGS_LABELS.some(k => label.includes(k));
+    });
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top);
+    return candidates[0];
+  }
+
+  function findVerticalMountTarget(settingsBtn) {
+    let anchor = settingsBtn;
+    let parent = settingsBtn.parentElement;
+    for (let i = 0; i < 6 && parent; i++) {
+      const cs = getComputedStyle(parent);
+      const aRect = anchor.getBoundingClientRect();
+      const pRect = parent.getBoundingClientRect();
+      const isVerticalFlex = cs.display.includes("flex") && cs.flexDirection === "column";
+      const isBlockContainer = (cs.display === "block" || cs.display === "grid") && pRect.width >= 180;
+      if ((isVerticalFlex || isBlockContainer) && aRect.height < 220 && pRect.width >= 180) {
+        return { mountParent: parent, mountAnchor: anchor };
+      }
+      if (parent.getBoundingClientRect().height > window.innerHeight * 0.7) break;
+      anchor = parent;
+      parent = parent.parentElement;
+    }
+    return { mountParent: settingsBtn.parentElement, mountAnchor: settingsBtn };
+  }
+
+  // --- Multi-tier React Fiber / Redux handle discovery ---
+  let cachedHandles = { userClient: null, quotaClient: null, reduxStore: null, ts: 0 };
+
+  function resetHandles() {
+    cachedHandles = { userClient: null, quotaClient: null, reduxStore: null, ts: 0 };
+  }
+
+  function looksLikeQuotaRpcObj(obj) {
+    if (typeof obj.retrieveUserQuotaSummary === "function") return "retrieveUserQuotaSummary";
+    const keys = Object.keys(obj);
+    if (keys.length > 3 && keys.length < 400) {
+      return keys.find(k => typeof obj[k] === "function" && /quota.*summary/i.test(k)) || null;
+    }
+    return null;
+  }
+
+  function looksLikeUserRpcObj(obj) {
+    if (typeof obj.getUserStatus === "function") return "getUserStatus";
+    const keys = Object.keys(obj);
+    if (keys.length > 3 && keys.length < 400) {
+      return keys.find(k => typeof obj[k] === "function" && /^(get|fetch|retrieve).*user.*status$/i.test(k)) || null;
+    }
+    return null;
+  }
+
+  function inspectObjForHandles(obj, handles) {
+    if (!obj || typeof obj !== "object") return;
+    try {
+      if (!handles.userClient && looksLikeUserRpcObj(obj)) {
+        handles.userClient = obj;
+      }
+      if (!handles.quotaClient && looksLikeQuotaRpcObj(obj)) {
+        handles.quotaClient = obj;
+      }
+      if (!handles.reduxStore && typeof obj.getState === "function" && typeof obj.subscribe === "function") {
+        const st = obj.getState();
+        if (st && typeof st === "object") {
+          const hasQuotaOrQuerySlice =
+            st.modelQuotaApi !== undefined ||
+            Object.values(st).some(v => v && typeof v === "object" && v.queries && typeof v.queries === "object");
+          if (hasQuotaOrQuerySlice) {
+            handles.reduxStore = obj;
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  function inspectFiberNodeForHandles(n, handles) {
+    if (!n) return;
+    if (n.memoizedProps) {
+      inspectObjForHandles(n.memoizedProps.value, handles);
+      inspectObjForHandles(n.memoizedProps.store, handles);
+      if (n.memoizedProps.value && typeof n.memoizedProps.value === "object") {
+        inspectObjForHandles(n.memoizedProps.value.store, handles);
+        inspectObjForHandles(n.memoizedProps.value.client, handles);
+      }
+    }
+    if (n.type && typeof n.type === "object") {
+      inspectObjForHandles(n.type._currentValue, handles);
+    }
+    let dep = n.dependencies && n.dependencies.firstContext;
+    while (dep) {
+      inspectObjForHandles(dep.memoizedValue, handles);
+      if (dep.context) inspectObjForHandles(dep.context._currentValue, handles);
+      dep = dep.next;
+    }
+  }
+
+  function getAntigravityHandles(forceRescan = false) {
+    const now = Date.now();
+    if (
+      !forceRescan &&
+      cachedHandles.userClient &&
+      (cachedHandles.reduxStore || cachedHandles.quotaClient) &&
+      now - cachedHandles.ts < 60000
+    ) {
+      return cachedHandles;
+    }
+    if (forceRescan) resetHandles();
+    try {
+      const startEl = findSettingsButton() || document.querySelector("button");
+      if (!startEl) return cachedHandles;
+      const fk = Object.keys(startEl).find(k => k.startsWith("__reactFiber"));
+      if (!fk) return cachedHandles;
+
+      let cur = startEl[fk];
+      let root = cur;
+      while (cur) {
+        inspectFiberNodeForHandles(cur, cachedHandles);
+        root = cur;
+        cur = cur.return;
+      }
+
+      if (!(cachedHandles.userClient && (cachedHandles.reduxStore || cachedHandles.quotaClient)) && root) {
+        const stack = [root];
+        let steps = 0;
+        while (stack.length && steps < 12000) {
+          const n = stack.pop();
+          if (!n) continue;
+          steps++;
+          inspectFiberNodeForHandles(n, cachedHandles);
+          if (cachedHandles.userClient && (cachedHandles.reduxStore || cachedHandles.quotaClient)) break;
+          if (n.sibling) stack.push(n.sibling);
+          if (n.child) stack.push(n.child);
+        }
+      }
+      cachedHandles.ts = now;
+    } catch (_) {}
+    return cachedHandles;
+  }
+
+  function isValidQuotaGroups(arr) {
+    return Array.isArray(arr) && arr.length > 0 && arr.some(g => Array.isArray(g?.buckets) && g.buckets.length > 0);
+  }
+
+  function extractGroupsFromReduxState(state) {
+    if (!state || typeof state !== "object") return null;
+    const fastQueries = state.modelQuotaApi?.queries;
+    if (fastQueries && typeof fastQueries === "object") {
+      if (isValidQuotaGroups(fastQueries.all?.data?.groups)) return fastQueries.all.data.groups;
+      for (const entry of Object.values(fastQueries)) {
+        if (isValidQuotaGroups(entry?.data?.groups)) return entry.data.groups;
+      }
+    }
+    for (const slice of Object.values(state)) {
+      if (!slice || typeof slice !== "object" || !slice.queries || typeof slice.queries !== "object") continue;
+      for (const entry of Object.values(slice.queries)) {
+        const groups = entry?.data?.groups || entry?.data?.response?.groups;
+        if (isValidQuotaGroups(groups)) return groups;
+      }
+    }
+    return null;
+  }
+
+  function synthesizeGroupsFromModels(models) {
+    if (!Array.isArray(models) || models.length === 0) return null;
+    const byPool = new Map();
+    for (const m of models) {
+      if (!m?.quotaInfo || m.quotaInfo.remainingFraction == null) continue;
+      const name = String(m.displayName || m.modelId || "");
+      const isGemini = /gemini|orchestrator/i.test(name);
+      const isThirdParty = /claude|gpt|openai|anthropic/i.test(name);
+      const poolKey = isGemini ? "Gemini Models" : (isThirdParty ? "Claude and GPT models" : "Other Models");
+      if (!byPool.has(poolKey)) {
+        byPool.set(poolKey, {
+          displayName: poolKey,
+          buckets: [
+            {
+              bucketId: isGemini ? "gemini-model" : "3p-model",
+              window: "model",
+              remaining: { value: m.quotaInfo.remainingFraction },
+              resetTime: m.quotaInfo.resetTime || null
+            }
+          ]
+        });
+      }
+    }
+    return byPool.size > 0 ? Array.from(byPool.values()) : null;
+  }
+
+  async function fetchOfficialQuotas() {
+    try {
+      const handles = getAntigravityHandles();
+      if (handles.reduxStore) {
+        const groups = extractGroupsFromReduxState(handles.reduxStore.getState());
+        if (groups) return groups;
+      }
+      const rpcHolder = handles.quotaClient || handles.userClient;
+      const quotaMethod = rpcHolder ? looksLikeQuotaRpcObj(rpcHolder) : null;
+      if (rpcHolder && quotaMethod) {
+        const res = await Promise.race([
+          rpcHolder[quotaMethod]({}),
+          new Promise(r => setTimeout(() => r(null), 2000))
+        ]);
+        const groups = res?.response?.groups || res?.groups;
+        if (isValidQuotaGroups(groups)) return groups;
+      }
+      if (handles.userClient && typeof handles.userClient.listAvailableModels === "function") {
+        const lm = await Promise.race([
+          handles.userClient.listAvailableModels({}),
+          new Promise(r => setTimeout(() => r(null), 2500))
+        ]);
+        const synth = synthesizeGroupsFromModels(lm?.models || lm?.response?.models);
+        if (synth) return synth;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function extractAccountFromObject(obj) {
+    if (!obj || typeof obj !== "object") return null;
+    const us = obj.response?.userStatus || obj.userStatus || obj.response || obj;
+    if (!us || typeof us !== "object") return null;
+    const email = typeof us.email === "string" ? us.email : "";
+    const name = typeof us.name === "string" ? us.name : "";
+    const tier =
+      us.userTier?.name ||
+      us.planStatus?.planInfo?.planName ||
+      (typeof us.tier === "string" ? us.tier : "") ||
+      "";
+    if (!email && !name) return null;
+    return { name, email, tier };
+  }
+
+  async function fetchUserAccount() {
+    try {
+      const handles = getAntigravityHandles();
+      const userMethod = handles.userClient ? looksLikeUserRpcObj(handles.userClient) : null;
+      if (handles.userClient && userMethod) {
+        const res = await Promise.race([
+          handles.userClient[userMethod]({}),
+          new Promise(r => setTimeout(() => r(null), 2000))
+        ]);
+        const acc = extractAccountFromObject(res);
+        if (acc) return acc;
+      }
+      if (handles.reduxStore) {
+        const st = handles.reduxStore.getState();
+        if (st && typeof st === "object") {
+          for (const slice of Object.values(st)) {
+            const direct = extractAccountFromObject(slice);
+            if (direct) return direct;
+            if (slice?.queries && typeof slice.queries === "object") {
+              for (const q of Object.values(slice.queries)) {
+                const fromQ = extractAccountFromObject(q?.data);
+                if (fromQ) return fromQ;
+              }
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  let cachedQuotas = null;
+  let lastQuotaFetch = 0;
+  let quotaMissCount = 0;
+  let cachedAccount = null;
+  let lastAccountFetch = 0;
+  let accountMissCount = 0;
+
+  async function getQuotas() {
+    const now = Date.now();
+    if (!cachedQuotas || now - lastQuotaFetch > 4000) {
+      lastQuotaFetch = now;
+      const q = await fetchOfficialQuotas();
+      if (q) {
+        cachedQuotas = q;
+        quotaMissCount = 0;
+      } else {
+        quotaMissCount++;
+        if (quotaMissCount >= 3) {
+          quotaMissCount = 0;
+          getAntigravityHandles(true);
+        }
+      }
+    }
+    return cachedQuotas;
+  }
+
+  async function getUserAccount() {
+    const now = Date.now();
+    if (!cachedAccount || now - lastAccountFetch > 15000) {
+      lastAccountFetch = now;
+      const acc = await fetchUserAccount();
+      if (acc) {
+        cachedAccount = acc;
+        accountMissCount = 0;
+      } else {
+        accountMissCount++;
+        if (accountMissCount >= 2) {
+          accountMissCount = 0;
+          getAntigravityHandles(true);
+        }
+      }
+    }
+    return cachedAccount;
+  }
+
+  function formatGroupLabel(displayName, idx) {
+    const raw = String(displayName || "").trim();
+    if (/gemini/i.test(raw)) return "Gemini 额度";
+    if (/claude/i.test(raw) && /gpt/i.test(raw)) return "Claude / GPT 额度";
+    if (/claude/i.test(raw)) return "Claude 额度";
+    if (/gpt|openai/i.test(raw)) return "GPT 额度";
+    return raw ? `${raw} 额度` : `模型组 ${idx + 1} 额度`;
+  }
+
+  function extractGroupBuckets(group) {
+    if (!group || !Array.isArray(group.buckets)) return [];
+    const items = [];
+    const orderScore = b => {
+      const w = String(b.window || b.bucketId || "").toLowerCase();
+      if (w.includes("5h")) return 1;
+      if (w.includes("day") || w.includes("24h") || w.includes("daily")) return 2;
+      if (w.includes("week")) return 3;
+      return 4;
+    };
+    const sorted = [...group.buckets].sort((a, b) => orderScore(a) - orderScore(b));
+    for (const b of sorted) {
+      const val = b?.remaining?.value ?? b?.remainingFraction;
+      if (val == null || isNaN(Number(val))) continue;
+      const w = String(b.window || b.bucketId || "").toLowerCase();
+      let label = "当前额度";
+      if (w.includes("5h")) label = "5 小时";
+      else if (w.includes("week")) label = "每周";
+      else if (w.includes("day") || w.includes("24h") || w.includes("daily")) label = "每日";
+      else if (b.displayName) label = b.displayName;
+      items.push({
+        label,
+        pct: Math.min(100, Math.max(0, Math.round(Number(val) * 100))),
+        reset: b?.resetTime?.seconds ? formatResetTime(b.resetTime.seconds) : ""
+      });
+    }
+    return items;
+  }
+
+  window.__AGY_RENDER__ = async function() {
+    const data = window.__AGY_DATA__;
+    if (!data) return;
+
+    const settingsBtn = findSettingsButton();
+    if (!settingsBtn) return;
+
+    const { mountParent, mountAnchor } = findVerticalMountTarget(settingsBtn);
+    if (!mountParent) return;
+
+    const palette = detectThemePalette(mountParent);
+
+    let container = document.getElementById("antigravity-token-widget");
+    const containerBaseStyle = [
+      "padding: 10px 12px",
+      "margin: 0 0 6px 0",
+      "width: 100%",
+      "box-sizing: border-box",
+      "border-radius: 10px",
+      `background: ${palette.bg}`,
+      `border: 1px solid ${palette.border}`,
+      'font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif',
+      "font-size: 12.5px",
+      "line-height: 1.4",
+      `color: ${palette.text}`,
+      "opacity: 1",
+      "user-select: none",
+      "cursor: default",
+      "font-variant-numeric: tabular-nums",
+      "transition: border-color 0.2s ease"
+    ].join("; ");
+
+    if (!container) {
+      container = document.createElement("div");
+      container.id = "antigravity-token-widget";
+      mountParent.insertBefore(container, mountAnchor);
+    } else if (container.parentElement !== mountParent || container.nextElementSibling !== mountAnchor) {
+      mountParent.insertBefore(container, mountAnchor);
+    }
+
+    container.dataset.themeMode = palette.mode;
+    container.style.cssText = containerBaseStyle;
+    container.onmouseenter = () => {
+      container.style.borderColor = palette.borderHover;
+    };
+    container.onmouseleave = () => {
+      container.style.borderColor = palette.border;
+    };
+    container.onclick = null;
+
+    // 1. Session Context from SQLite
+    const activeId = getActiveConvId();
+    let session = null;
+    if (data.sessions && activeId && data.sessions[activeId]) {
+      session = data.sessions[activeId];
+    } else if (activeId && data.current_session && data.current_session.session_id === activeId) {
+      session = data.current_session;
+    } else if (!activeId && data.current_session) {
+      session = data.current_session;
+    } else {
+      session = {
+        session_id: activeId || "new",
+        context_size: 0,
+        max_context: 1000000,
+        context_percent: 0.0
+      };
+    }
+
+    const pct = session.context_percent != null ? session.context_percent : 0.0;
+    const barWidth = Math.min(100, Math.max(0, pct));
+    const ctxK = fmtK(session.context_size || 0);
+    const maxK = (session.max_context || 1000000) >= 1000000 ? "1M" : fmtK(session.max_context);
+    const modelName = getActiveModelName();
+
+    // 2. Official Quota Summary & Account Info (multi-tier auto-adaptive)
+    const [quotaGroups, account] = await Promise.all([getQuotas(), getUserAccount()]);
+    const renderedGroups = (quotaGroups || [])
+      .map((g, idx) => ({
+        label: formatGroupLabel(g.displayName, idx),
+        buckets: extractGroupBuckets(g)
+      }))
+      .filter(g => g.buckets.length > 0);
+
+    const tipLines = [];
+    if (account) {
+      tipLines.push(
+        `当前账号：${account.name || ""}${account.email ? ` (${account.email})` : ""}${account.tier ? ` · ${account.tier}` : ""}`
+      );
+    }
+    tipLines.push(`当前会话上下文：${ctxK} / ${maxK}（${pct.toFixed(1)}%）`);
+    for (const g of renderedGroups) {
+      const parts = g.buckets.map(b => `${b.label} ${b.pct}%${b.reset ? `（${b.reset}后重置）` : ""}`);
+      tipLines.push(`${g.label}：${parts.join(" ｜ ")}`);
+    }
+    container.title = tipLines.join("\n");
+
+    const shortTier = account?.tier ? account.tier.replace(/^Google\s+AI\s+/i, "") : "";
+    const accountBlock = account
+      ? `
+      <!-- 0. 当前账号 -->
+      <div style="margin-bottom: 7px; padding-bottom: 6px; border-bottom: 1px solid ${palette.dividerStrong};">
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
+          <span style="font-weight: 800; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; ${palette.gradient}">${escapeHtml(account.name || account.email)}</span>
+          ${shortTier ? `<span style="flex-shrink: 0; font-size: 11px; font-weight: 700; color: ${palette.badgeText}; background: ${palette.badgeBg}; border: 1px solid ${palette.badgeBorder}; padding: 0px 6px; border-radius: 4px;">${escapeHtml(shortTier)}</span>` : ""}
+        </div>
+        ${account.email ? `<div style="display: inline-block; max-width: 100%; font-size: 12px; font-weight: 700; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; ${palette.gradient}">${escapeHtml(account.email)}</div>` : ""}
+      </div>`
+      : "";
+
+    const quotaBlocksHtml =
+      renderedGroups.length > 0
+        ? renderedGroups
+            .map((g, gIdx) => {
+              const isLast = gIdx === renderedGroups.length - 1;
+              const rowsHtml = g.buckets
+                .map((b, bIdx) => {
+                  const rowLast = bIdx === g.buckets.length - 1;
+                  return `
+        <div style="${rowLast ? "" : "margin-bottom: 5px;"}">
+          <div style="display: flex; justify-content: space-between; align-items: baseline; gap: 6px; margin-bottom: 3px;">
+            <span style="font-weight: 600; color: ${palette.text}; font-size: 11.5px;">${escapeHtml(b.label)}</span>
+            <span style="font-size: 11.5px; color: ${palette.text}; font-weight: 600;">${b.pct}%${b.reset ? ` <span style="font-weight: 500; color: ${palette.text};">(${escapeHtml(b.reset)})</span>` : ""}</span>
+          </div>
+          <div style="background: ${palette.barTrack}; height: 5px; border-radius: 3px; overflow: hidden;">
+            <div style="background: ${palette.barFill}; width: ${b.pct}%; height: 100%; transition: width 0.3s ease;"></div>
+          </div>
+        </div>`;
+                })
+                .join("");
+              return `
+      <div style="${isLast ? "" : `margin-bottom: 7px; padding-bottom: 6px; border-bottom: 1px solid ${palette.dividerSoft};`}">
+        <div style="font-weight: 700; color: ${palette.text}; font-size: 12px; margin-bottom: 4px;">${escapeHtml(g.label)}</div>
+        ${rowsHtml}
+      </div>`;
+            })
+            .join("")
+        : `<div style="font-size: 11.5px; color: ${palette.text}; font-weight: 500;">额度同步中...</div>`;
+
+    container.innerHTML = `
+      ${accountBlock}
+      <!-- 1. 上下文 -->
+      <div style="margin-bottom: 7px; padding-bottom: 6px; border-bottom: 1px solid ${palette.dividerSoft};">
+        <div style="display: flex; justify-content: space-between; align-items: baseline; gap: 6px; margin-bottom: 4px;">
+          <span style="font-weight: 700; color: ${palette.text}; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">上下文 · ${escapeHtml(modelName)}</span>
+          <span style="flex-shrink: 0; font-size: 12px; color: ${palette.text}; font-weight: 600;">${pct.toFixed(1)}% <span style="font-weight: 500; color: ${palette.text};">(${ctxK}/${maxK})</span></span>
+        </div>
+        <div style="background: ${palette.barTrack}; height: 5px; border-radius: 3px; overflow: hidden;">
+          <div style="background: ${palette.barFill}; width: ${barWidth}%; height: 100%; transition: width 0.3s ease;"></div>
+        </div>
+      </div>
+      <!-- 2. 动态模型额度组 -->
+      ${quotaBlocksHtml}
+    `;
+  };
+
+  if (!window.__AGY_LISTENER_SET__) {
+    window.__AGY_LISTENER_SET__ = true;
+    let lastId = null;
+    let lastPath = window.location.pathname;
+
+    if (window.__TSR_ROUTER__ && typeof window.__TSR_ROUTER__.subscribe === "function") {
+      try {
+        window.__TSR_ROUTER__.subscribe(() => {
+          if (window.__AGY_RENDER__) window.__AGY_RENDER__();
+        });
+      } catch (_) {}
+    }
+
+    setInterval(() => {
+      const currentId = getActiveConvId();
+      const currentPath = window.location.pathname;
+      if (currentId !== lastId || currentPath !== lastPath) {
+        lastId = currentId;
+        lastPath = currentPath;
+        if (window.__AGY_RENDER__) window.__AGY_RENDER__();
+      }
+    }, 100);
+  }
+
+  if (window.__AGY_RENDER__) {
+    window.__AGY_RENDER__();
+  }
+})();
