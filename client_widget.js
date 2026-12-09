@@ -69,7 +69,64 @@
     "No automations yet": "暂无自动化任务",
     "Run a prompt on a schedule, like a morning summary of yesterday's changes. Runs show up here.":
       "按定时计划自动运行提示词（例如每天早上汇总昨天的改动），运行记录会显示在这里。",
-    "Sidecar feature is not available.": "当前不可用自动化功能。"
+    "Sidecar feature is not available.": "当前不可用自动化功能。",
+    // 左侧对话栏及通用右键菜单 (Context Menu)
+    "Rename": "重命名",
+    "Pin": "置顶",
+    "Unpin": "取消置顶",
+    "Pin This Conversation": "置顶此对话",
+    "Unpin This Conversation": "取消置顶此对话",
+    "Pin Entire Project": "置顶整个项目",
+    "Unpin Project": "取消置顶项目",
+    "Pin Entire Workspace": "置顶整个工作区",
+    "Unpin Workspace": "取消置顶工作区",
+    "Mark Read": "标为已读",
+    "Mark Unread": "标为未读",
+    "Mark as Read": "标为已读",
+    "Mark as Unread": "标为未读",
+    "Move to Group": "移至分组",
+    "New Group": "新建分组",
+    "Remove from Group": "移出分组",
+    "Move to Project": "移至项目",
+    "Move to Workspace": "移至工作区",
+    "Copy": "复制",
+    "Cut": "剪切",
+    "Paste": "粘贴",
+    "Select All": "全选",
+    "Conversation Name": "对话名称",
+    "Conversation ID": "对话 ID",
+    "Workspace Name": "工作区名称",
+    "Worktree Name": "工作树名称",
+    "Project Name": "项目名称",
+    "Fork": "分支到新对话",
+    "Split": "分屏显示",
+    "Split Right": "向右分屏",
+    "Split Down": "向下分屏",
+    "Replace with New": "替换为新对话",
+    "Remove from Split": "移出分屏",
+    "Share": "分享",
+    "View Debug": "查看调试信息",
+    "Stop": "停止",
+    "Archive": "归档",
+    "Restore": "还原",
+    "Delete": "删除",
+    "Delete Permanently": "永久删除",
+    "Resolve": "标记已解决",
+    "Return to Inbox": "移回收件箱",
+    "Wake now": "立即唤醒",
+    "Snooze": "稍后提醒",
+    "Telemetry": "遥测统计",
+    "Open in Tab": "在标签页中打开",
+    "Open in New Tab": "在新标签页中打开",
+    "Open in New Window": "在新窗口中打开",
+    "Open in Side Panel": "在侧边面板打开",
+    "Open in Built-in Browser": "在内置浏览器打开",
+    "Open in External Browser": "在外部浏览器打开",
+    "Open Image in New Tab": "在新标签页打开图片",
+    "Copy Link": "复制链接",
+    "Copy Link Address": "复制链接地址",
+    "Copy Image": "复制图片",
+    "Copy Path": "复制路径"
   };
 
   const SETTINGS_ZH_PATTERNS = [
@@ -100,11 +157,44 @@
     return false;
   }
 
+  function enableDomContextMenuForZh() {
+    if (!isChineseUiActive()) return;
+    try {
+      const startEl = findSettingsButton() || document.querySelector("button");
+      if (!startEl) return;
+      const fk = Object.keys(startEl).find(k => k.startsWith("__reactFiber"));
+      if (!fk) return;
+      let cur = startEl[fk];
+      while (cur) {
+        let dep = cur.dependencies && cur.dependencies.firstContext;
+        while (dep) {
+          const v = dep.memoizedValue;
+          if (v && typeof v.get === "function") {
+            try {
+              const cfg = v.get("contextMenuSystem");
+              if (cfg && typeof cfg === "object" && cfg.useNativeMenu === true && !Object.isFrozen(cfg)) {
+                cfg.useNativeMenu = false;
+                return;
+              }
+            } catch (_) {}
+          }
+          dep = dep.next;
+        }
+        cur = cur.return;
+      }
+    } catch (_) {}
+  }
+
+  const ZH_PATCH_SELECTOR =
+    '[role="dialog"], [data-testid="sidecars-view"], [role="menu"], [data-radix-menu-content], [data-radix-popper-content-wrapper]';
+
   function applySettingsZhPatch() {
     if (!isChineseUiActive()) return;
-    const roots = document.querySelectorAll('[role="dialog"], [data-testid="sidecars-view"]');
+    enableDomContextMenuForZh();
+    const roots = document.querySelectorAll(ZH_PATCH_SELECTOR);
     if (!roots.length) return;
     for (const root of roots) {
+      if (root.closest("#antigravity-token-widget")) continue;
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       let node;
       while ((node = walker.nextNode())) {
@@ -902,7 +992,7 @@
       });
     };
     window.__AGY_ZH_OBSERVER__ = new MutationObserver(() => {
-      if (document.querySelector('[role="dialog"], [data-testid="sidecars-view"]')) scheduleZh();
+      if (document.querySelector(ZH_PATCH_SELECTOR)) scheduleZh();
     });
     if (document.body) {
       window.__AGY_ZH_OBSERVER__.observe(document.body, { childList: true, subtree: true });
