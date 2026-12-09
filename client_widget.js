@@ -264,11 +264,33 @@
     } catch (_) {}
   }
 
+  function inspectNestedObj(obj, handles, depth = 0) {
+    if (!obj || typeof obj !== "object" || depth > 3) return;
+    if (obj instanceof Node || obj === window || obj === document) return;
+    inspectObjForHandles(obj, handles);
+    if (handles.userClient && handles.quotaClient && handles.reduxStore) return;
+    try {
+      const keys = Object.keys(obj);
+      if (keys.length > 40) return;
+      for (const k of keys) {
+        if (k === "children" || k === "_owner" || k === "return" || k === "sibling" || k === "child" || k === "stateNode") continue;
+        const v = obj[k];
+        if (v && typeof v === "object") {
+          inspectNestedObj(v, handles, depth + 1);
+          if (handles.userClient && handles.quotaClient && handles.reduxStore) return;
+        }
+      }
+    } catch (_) {}
+  }
+
   function inspectFiberNodeForHandles(n, handles) {
     if (!n) return;
     if (n.memoizedProps) {
       inspectObjForHandles(n.memoizedProps.value, handles);
       inspectObjForHandles(n.memoizedProps.store, handles);
+      if (n.memoizedProps.services && typeof n.memoizedProps.services === "object") {
+        inspectNestedObj(n.memoizedProps.services, handles, 0);
+      }
       if (n.memoizedProps.value && typeof n.memoizedProps.value === "object") {
         inspectObjForHandles(n.memoizedProps.value.store, handles);
         inspectObjForHandles(n.memoizedProps.value.client, handles);
@@ -290,7 +312,7 @@
     if (
       !forceRescan &&
       cachedHandles.userClient &&
-      (cachedHandles.reduxStore || cachedHandles.quotaClient) &&
+      cachedHandles.quotaClient &&
       now - cachedHandles.ts < 60000
     ) {
       return cachedHandles;
@@ -310,7 +332,7 @@
         cur = cur.return;
       }
 
-      if (!(cachedHandles.userClient && (cachedHandles.reduxStore || cachedHandles.quotaClient)) && root) {
+      if (!(cachedHandles.userClient && cachedHandles.quotaClient && cachedHandles.reduxStore) && root) {
         const stack = [root];
         let steps = 0;
         while (stack.length && steps < 12000) {
@@ -318,7 +340,7 @@
           if (!n) continue;
           steps++;
           inspectFiberNodeForHandles(n, cachedHandles);
-          if (cachedHandles.userClient && (cachedHandles.reduxStore || cachedHandles.quotaClient)) break;
+          if (cachedHandles.userClient && cachedHandles.quotaClient && cachedHandles.reduxStore) break;
           if (n.sibling) stack.push(n.sibling);
           if (n.child) stack.push(n.child);
         }
@@ -377,23 +399,44 @@
     return byPool.size > 0 ? Array.from(byPool.values()) : null;
   }
 
+  async function invokeQuotaSummary(rpcHolder, quotaMethod) {
+    // New Antigravity cloudCodeService expects boolean forceRefresh (false);
+    // older RPC clients expect an object ({}). Try boolean first, then object fallback.
+    for (const arg of [false, {}]) {
+      try {
+        const res = await Promise.race([
+          rpcHolder[quotaMethod](arg),
+          new Promise(r => setTimeout(() => r(null), 2500))
+        ]);
+        const groups = res?.response?.groups || res?.groups;
+        if (isValidQuotaGroups(groups)) return groups;
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  function hasDetailedWindows(groups) {
+    return Array.isArray(groups) && groups.some(g =>
+      Array.isArray(g?.buckets) && g.buckets.some(b => /5h|week/i.test(String(b.window || b.bucketId || "")))
+    );
+  }
+
   async function fetchOfficialQuotas() {
     try {
       const handles = getAntigravityHandles();
+      // Tier 1: Redux RTK Query cache when active (zero network calls)
       if (handles.reduxStore) {
         const groups = extractGroupsFromReduxState(handles.reduxStore.getState());
         if (groups) return groups;
       }
+      // Tier 2 & 3: Direct cloudCodeService / quota summary RPC (works even when Settings is closed)
       const rpcHolder = handles.quotaClient || handles.userClient;
       const quotaMethod = rpcHolder ? looksLikeQuotaRpcObj(rpcHolder) : null;
       if (rpcHolder && quotaMethod) {
-        const res = await Promise.race([
-          rpcHolder[quotaMethod]({}),
-          new Promise(r => setTimeout(() => r(null), 2000))
-        ]);
-        const groups = res?.response?.groups || res?.groups;
-        if (isValidQuotaGroups(groups)) return groups;
+        const groups = await invokeQuotaSummary(rpcHolder, quotaMethod);
+        if (groups) return groups;
       }
+      // Tier 4: Fallback to listAvailableModels quotaInfo
       if (handles.userClient && typeof handles.userClient.listAvailableModels === "function") {
         const lm = await Promise.race([
           handles.userClient.listAvailableModels({}),
@@ -461,11 +504,15 @@
 
   async function getQuotas() {
     const now = Date.now();
-    if (!cachedQuotas || now - lastQuotaFetch > 4000) {
+    const interval = hasDetailedWindows(cachedQuotas) ? 15000 : 4000;
+    if (!cachedQuotas || now - lastQuotaFetch > interval) {
       lastQuotaFetch = now;
       const q = await fetchOfficialQuotas();
       if (q) {
-        cachedQuotas = q;
+        // Never overwrite detailed 5h/weekly quota cache with degraded single-bucket fallback
+        if (hasDetailedWindows(q) || !hasDetailedWindows(cachedQuotas)) {
+          cachedQuotas = q;
+        }
         quotaMissCount = 0;
       } else {
         quotaMissCount++;
