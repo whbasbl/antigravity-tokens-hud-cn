@@ -48,7 +48,7 @@
 - **全模型双窗口额度常驻**：同步展示 **Gemini 额度** 与 **Claude / GPT 额度** 的「5 小时」和「每周」剩余百分比及重置倒计时；**无需打开设置页**也能持续刷新（已修复新版关闭设置页 60 秒后 5 小时额度消失的问题）。
 - **深浅主题自动适配**：自动跟随客户端浅色/深色主题——浅色模式呈现纯白底 + 纯黑不透明字体与进度条，深色模式自动切换暗底亮字，账号栏始终为彩色渐变。
 - **与 `antigravity-hans` 汉化完美共存 + 遗漏汉化补全**：Windows 安装脚本会自动检测本机是否安装了 `antigravity-hans` 中文启动器；若已安装，自动合并到桌面 **「Antigravity 中文」** 快捷方式，双击一次同时启用界面汉化与中文额度面板，后台独立使用 `node.exe` 运行，彻底杜绝闪退冲突。同时在中文界面下自动补全「设置（外观 / 模型 / 环境）」「自动化」页面以及「左侧对话栏右键菜单」中尚未覆盖的英文词条（仅作用于设置弹窗、自动化视图与右键菜单，不改动对话内容）。
-- **跨版本自适配**：自动定位左侧栏纵向容器防排版错位、多级接口自动降级、后端新增模型组自动动态展示，尽量减少官方更新带来的失效。
+- **跨版本自适配 + 安全更新提醒**：自动定位左侧栏纵向容器防排版错位、多级接口自动降级、后端新增模型组自动动态展示；后台每 6 小时检查一次新 Release 并在面板底部提醒（不静默自动执行远程代码），用户确认后一行命令即可带 SHA-256 与语法校验安全升级。
 
 ---
 
@@ -106,6 +106,26 @@ bash ./install.sh
 
 ---
 
+## 检查更新与一键安全升级
+
+当 GitHub 发布新版本时，HUD 面板底部会出现 **「发现新版 vX.X.X」** 提示（默认每 6 小时静默检查一次，**不会自动下载或执行代码**）。
+
+点击面板上的 **「复制更新命令」**，或在终端执行以下对应命令即可安全升级（自动核对 Release 附带的 `checksums.txt` SHA-256 哈希与 JS/Python 语法，备份旧版至 `.backup/` 后原子替换并热刷新，无需重启 Antigravity）：
+
+- **Windows（PowerShell）**：
+  ```powershell
+  node "$env:USERPROFILE\.antigravity-tokens-hud\update.js"
+  ```
+- **macOS / Linux**：
+  ```bash
+  node ~/.antigravity-tokens-hud/update.js
+  ```
+- **仅检查是否有新版本**：`node ~/.antigravity-tokens-hud/update.js --check`
+- **一键回滚上一版本**：`node ~/.antigravity-tokens-hud/update.js --rollback`
+- **关闭联网检查更新（纯离线模式）**：在 `~/.antigravity-tokens-hud/config.json` 中写入 `{"checkUpdates": false}` 即可完全不访问 GitHub。
+
+---
+
 ## 一键卸载
 
 ### Windows
@@ -159,7 +179,8 @@ bash ~/.antigravity-tokens-hud/uninstall.sh
 3. **WebSocket 地址校验 + 零载荷页面身份探针**：
    - 只连接已验证的 `ws://127.0.0.1:<端口>/devtools/page/...` 且 `/json/version` 带有 `Antigravity/` 标识的目标；
    - 发送任何会话统计数据前，先发零载荷只读探针确认页面确为 Antigravity 主界面，绝不向 Chrome 或其他 Electron 应用泄露数据。
-4. **纯本地运行、零数据上传**：不访问任何外部服务器，仅只读解析本机 `~/.gemini/antigravity/conversations/*.db`。
+4. **核心功能纯本地、可选低频查更新**：账号、上下文与额度监控全程在本地运行，不上传任何用户或对话数据；仅在未关闭更新检查时每 6 小时向 `api.github.com`（或 `github.com`）发起一次只读最新版本查询，不自动下载或执行远程代码；如需严格零联网，可在 `config.json` 中配置 `{"checkUpdates": false}` 完全关闭。
+5. **SHA-256 校验更新**：运行 `update.js` 手动升级时，强制按确切 Release Tag 拉取并核对 `checksums.txt` 的 SHA-256 哈希，未通过语法或哈希校验拒绝写入。
 
 ---
 

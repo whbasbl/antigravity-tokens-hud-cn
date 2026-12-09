@@ -935,6 +935,21 @@
             .join("")
         : `<div style="font-size: 11.5px; color: ${palette.text}; font-weight: 500;">额度同步中...</div>`;
 
+    const upd = window.__AGY_UPDATE__;
+    const showUpdate = Boolean(upd && upd.hasUpdate && upd.latestVersion);
+    const copiedRecently = window.__AGY_UPDATE_COPIED_AT__ && Date.now() - window.__AGY_UPDATE_COPIED_AT__ < 3000;
+    const updateBlockHtml = showUpdate
+      ? `
+      <!-- 3. 新版本提示 -->
+      <div style="margin-top: 7px; padding-top: 6px; border-top: 1px solid ${palette.dividerStrong}; display: flex; align-items: center; justify-content: space-between; gap: 6px;">
+        <span style="font-size: 11.5px; font-weight: 700; color: ${palette.text}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">发现新版 v${escapeHtml(upd.latestVersion)}</span>
+        <div style="display: flex; align-items: center; gap: 4px; flex-shrink: 0;">
+          <button type="button" data-agy-copy-update="1" style="font-size: 11px; font-weight: 700; color: ${palette.badgeText}; background: ${palette.badgeBg}; border: 1px solid ${palette.badgeBorder}; padding: 1px 6px; border-radius: 4px; cursor: pointer; line-height: 1.3;">${copiedRecently ? "已复制命令" : "复制更新命令"}</button>
+          <a href="${escapeHtml(upd.releaseUrl || "https://github.com/whbasbl/antigravity-tokens-hud-cn/releases/latest")}" target="_blank" rel="noopener noreferrer" style="font-size: 11px; font-weight: 600; color: ${palette.text}; text-decoration: underline; cursor: pointer;">详情</a>
+        </div>
+      </div>`
+      : "";
+
     container.innerHTML = `
       ${accountBlock}
       <!-- 1. 上下文 -->
@@ -949,7 +964,25 @@
       </div>
       <!-- 2. 动态模型额度组 -->
       ${quotaBlocksHtml}
+      ${updateBlockHtml}
     `;
+
+    if (showUpdate) {
+      const copyBtn = container.querySelector('[data-agy-copy-update="1"]');
+      if (copyBtn) {
+        copyBtn.onclick = (e) => {
+          e.stopPropagation();
+          const cmd = upd.updateCmd || "node ~/.antigravity-tokens-hud/update.js";
+          try {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(cmd);
+            }
+          } catch (_) {}
+          window.__AGY_UPDATE_COPIED_AT__ = Date.now();
+          if (window.__AGY_RENDER__) window.__AGY_RENDER__();
+        };
+      }
+    }
     applySettingsZhPatch();
   };
 

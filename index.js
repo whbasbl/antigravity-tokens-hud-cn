@@ -21,6 +21,99 @@ function getDevToolsFilePath() {
 const DEVTOOLS_FILE = getDevToolsFilePath();
 const TOKEN_STATS_SCRIPT = path.join(__dirname, "token_stats.py");
 const CLIENT_SCRIPT_PATH = path.join(__dirname, "client_widget.js");
+const CONFIG_FILE = path.join(__dirname, "config.json");
+const PACKAGE_FILE = path.join(__dirname, "package.json");
+const UPDATE_REPO = "whbasbl/antigravity-tokens-hud-cn";
+const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+let updateStatus = {
+  currentVersion: "0.0.0",
+  latestVersion: null,
+  hasUpdate: false,
+  releaseUrl: `https://github.com/${UPDATE_REPO}/releases/latest`,
+  updateCmd:
+    process.platform === "win32"
+      ? `node "${path.join(__dirname, "update.js")}"`
+      : `node "${path.join(__dirname, "update.js")}"`
+};
+
+function parseSemver(v) {
+  const m = String(v || "").trim().replace(/^v/i, "").match(/^(\d+)\.(\d+)\.(\d+)/);
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [0, 0, 0];
+}
+
+function compareSemver(a, b) {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] - pb[i];
+  }
+  return 0;
+}
+
+function getLocalVersion() {
+  try {
+    return JSON.parse(fs.readFileSync(PACKAGE_FILE, "utf8")).version || "0.0.0";
+  } catch (_) {
+    return "0.0.0";
+  }
+}
+
+function isUpdateCheckEnabled() {
+  try {
+    if (fs.existsSync(CONFIG_FILE)) {
+      const cfg = JSON.parse(fs.readFileSync(CONFIG_FILE, "utf8"));
+      if (cfg && cfg.checkUpdates === false) return false;
+    }
+  } catch (_) {}
+  return true;
+}
+
+async function checkForUpdateOnce() {
+  const currentVersion = getLocalVersion();
+  updateStatus.currentVersion = currentVersion;
+  if (!isUpdateCheckEnabled()) {
+    updateStatus.hasUpdate = false;
+    return;
+  }
+  try {
+    let tag = null;
+    let releaseUrl = `https://github.com/${UPDATE_REPO}/releases/latest`;
+    const res = await fetch(`https://api.github.com/repos/${UPDATE_REPO}/releases/latest`, {
+      headers: { "User-Agent": "antigravity-tokens-hud-cn", Accept: "application/vnd.github+json" },
+      signal: AbortSignal.timeout(8000)
+    });
+    if (res.ok) {
+      const data = await res.json();
+      tag = data?.tag_name || null;
+      if (data?.html_url) releaseUrl = data.html_url;
+    } else {
+      // Fallback when GitHub API rate-limits anonymous IP: follow releases/latest redirect
+      const webRes = await fetch(`https://github.com/${UPDATE_REPO}/releases/latest`, {
+        method: "HEAD",
+        redirect: "follow",
+        signal: AbortSignal.timeout(8000)
+      });
+      const m = String(webRes.url || "").match(/\/releases\/tag\/([^/?#]+)/);
+      if (m) {
+        tag = decodeURIComponent(m[1]);
+        releaseUrl = webRes.url;
+      }
+    }
+    if (tag) {
+      const latestVersion = tag.replace(/^v/i, "");
+      updateStatus = {
+        ...updateStatus,
+        currentVersion,
+        latestVersion,
+        hasUpdate: compareSemver(latestVersion, currentVersion) > 0,
+        releaseUrl
+      };
+    }
+  } catch (_) {
+    // Non-fatal: keep previous status when offline
+  }
+}
 
 let cdpMessageId = 1;
 function nextCdpId() {
@@ -442,6 +535,7 @@ async function updateLoop() {
     } catch (_) {}
 
     const payload = JSON.stringify(stats);
+    const updatePayload = JSON.stringify(updateStatus);
 
     for (const entry of verifiedEntries) {
       const scriptChanged = entry.scriptMtime !== scriptMtime;
@@ -449,6 +543,7 @@ async function updateLoop() {
       if (!entry.injected || scriptChanged) {
         evalCode = `
           window.__AGY_DATA__ = ${payload};
+          window.__AGY_UPDATE__ = ${updatePayload};
           ${clientScript}
         `;
         entry.injected = true;
@@ -456,6 +551,7 @@ async function updateLoop() {
       } else {
         evalCode = `
           window.__AGY_DATA__ = ${payload};
+          window.__AGY_UPDATE__ = ${updatePayload};
           if (window.__AGY_RENDER__) {
             window.__AGY_RENDER__();
           } else {
@@ -481,5 +577,8 @@ async function updateLoop() {
 }
 
 console.log("[Antigravity Tokens HUD CN] Daemon running (strict process + page identity verification enabled).");
+updateStatus.currentVersion = getLocalVersion();
+setTimeout(checkForUpdateOnce, 10000);
+setInterval(checkForUpdateOnce, UPDATE_CHECK_INTERVAL_MS);
 setInterval(updateLoop, 1000);
 updateLoop();
