@@ -3,13 +3,19 @@ set -euo pipefail
 
 INSTALL_DIR="$HOME/.antigravity-tokens-hud"
 PLIST="$HOME/Library/LaunchAgents/com.whbasbl.antigravity-tokens-hud-cn.plist"
+DESKTOP_LAUNCHER="$HOME/Desktop/Antigravity (中文额度面板).command"
 
-echo "正在卸载 Antigravity Tokens HUD CN..."
+echo "正在卸载 Antigravity 中文额度面板..."
 
 if [[ -f "$PLIST" ]]; then
   launchctl unload "$PLIST" 2>/dev/null || true
   rm -f "$PLIST"
   echo "[OK] 已移除 macOS LaunchAgent"
+fi
+
+if [[ -f "$DESKTOP_LAUNCHER" ]]; then
+  rm -f "$DESKTOP_LAUNCHER"
+  echo "[OK] 已移除桌面一键启动器"
 fi
 
 pkill -f "$INSTALL_DIR/index.js" 2>/dev/null || true

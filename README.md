@@ -87,13 +87,22 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 ### macOS / Linux
 
+一键安装（建议先查阅 [install.sh](install.sh)）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/whbasbl/antigravity-tokens-hud-cn/main/install.sh | bash
+```
+
+或手动克隆后安装：
+
 ```bash
 git clone https://github.com/whbasbl/antigravity-tokens-hud-cn.git
 cd antigravity-tokens-hud-cn
 bash ./install.sh
 ```
 
-> macOS / Linux 启动客户端时需附带本机调试端口参数，建议绑定 `127.0.0.1` 并使用随机高端口，例如：`--remote-debugging-address=127.0.0.1 --remote-debugging-port=59123`。
+- **macOS 使用方式**：安装脚本会自动配置 LaunchAgent 后台自启（补齐完整 `PATH`），并在桌面生成一键启动器 **「Antigravity (中文额度面板).command」**。请先按 `Cmd+Q` 完全退出 Antigravity，再双击该桌面图标即可自动以 `127.0.0.1` + 随机高端口启动（如本机装有 `antigravity-hans` 也会自动优先调用）。*(注：macOS 分支已完成代码加固与语法校验，暂未在物理 Mac 上实机验证，欢迎提 Issue 反馈。)*
+- **Linux 使用方式**：启动客户端时需附带本机调试端口参数，建议绑定 `127.0.0.1` 并使用随机高端口，例如：`--remote-debugging-address=127.0.0.1 --remote-debugging-port=59123`。
 
 ---
 

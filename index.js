@@ -122,10 +122,14 @@ foreach ($l in $listeners) {
       return;
     }
 
-    // macOS / Linux: verify loopback TCP listener via lsof + ps (+ codesign on macOS)
+    // macOS / Linux: verify loopback TCP listener via lsof -Fpn + ps (+ shallow codesign on macOS)
     const shScript = `
+PATH="/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin:\${PATH:-}"
 DT_PORT="${dtPort ? Number(dtPort) : 0}"
-lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | awk '/127\\.0\\.0\\.1:|\\[::1\\]:/ {print $2, $9}' | while read -r PID ADDR; do
+lsof -nP -iTCP -sTCP:LISTEN -Fpn 2>/dev/null | awk '
+  /^p/ { pid = substr($0, 2) }
+  /^n(127\\.0\\.0\\.1|\\[::1\\]):[0-9]+$/ { print pid, substr($0, 2) }
+' | while read -r PID ADDR; do
   PORT="\${ADDR##*:}"
   case "$PORT" in ''|*[!0-9]*) continue ;; esac
   CMD="$(ps -p "$PID" -o args= 2>/dev/null || true)"
@@ -142,16 +146,16 @@ lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | awk '/127\\.0\\.0\\.1:|\\[::1\\]:/ {pr
   [ "$MATCH" = "0" ] && [ "$DT_PORT" = "$PORT" ] && MATCH=1
   [ "$MATCH" = "1" ] || continue
   if [ "$(uname -s)" = "Darwin" ]; then
-    APP_PATH="$(echo "$CMD" | sed -n 's|^\\(.*\\.app\\)/Contents/.*|\\1|p')"
+    APP_PATH="$(printf '%s' "$CMD" | sed -n 's|^\\(.*\\.app\\)/Contents/.*|\\1|p')"
     [ -n "$APP_PATH" ] || continue
-    codesign --verify --deep --strict "$APP_PATH" >/dev/null 2>&1 || continue
+    codesign --verify "$APP_PATH" >/dev/null 2>&1 || continue
     codesign -dvv "$APP_PATH" 2>&1 | grep -q "Google LLC" || continue
   fi
-  printf '{"port":%s,"pid":%s}\n' "$PORT" "$PID"
+  printf '{"port":%s,"pid":%s}\\n' "$PORT" "$PID"
   break
 done
 `;
-    execFile("/bin/sh", ["-c", shScript], { timeout: 5000 }, (err, stdout) => {
+    const child = execFile("/bin/sh", ["-c", shScript], { timeout: 8000 }, (err, stdout) => {
       if (err || !stdout || !stdout.trim()) return resolve(null);
       try {
         const parsed = JSON.parse(stdout.trim().split("\n")[0]);
@@ -161,6 +165,7 @@ done
       } catch (_) {}
       resolve(null);
     });
+    if (child.stdin) child.stdin.end();
   });
 }
 
