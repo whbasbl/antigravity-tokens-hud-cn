@@ -5,6 +5,11 @@ const path = require("path");
 const os = require("os");
 const { execFile } = require("child_process");
 
+let accountsApi = null;
+try {
+  accountsApi = require("./accounts");
+} catch (_) {}
+
 function getDevToolsFilePath() {
   const home = os.homedir();
   if (process.platform === "darwin") {
@@ -121,11 +126,97 @@ function nextCdpId() {
   return cdpMessageId;
 }
 
-// Map of pageId -> { ws, verified: boolean, injected: boolean, scriptMtime: number, probeId: number|null, lastProbeAt: number, url: string }
+// Map of pageId -> { ws, verified: boolean, injected: boolean, scriptMtime: number, probeId: number|null, cmdPollId: number|null, lastProbeAt: number, url: string }
 const activePages = new Map();
 let verifiedTarget = null; // { port, pid, exe, verifiedAt }
 let lastVerifyAttemptAt = 0;
 let isUpdating = false;
+
+let cachedAccountsPayload = { supported: false, hasRollback: false, list: [], lastResult: null };
+let lastAccountsRefreshAt = 0;
+
+function refreshAccountsPayload(force = false, actionResult = undefined) {
+  if (!accountsApi) return cachedAccountsPayload;
+  const now = Date.now();
+  if (force || now - lastAccountsRefreshAt > 15000) {
+    lastAccountsRefreshAt = now;
+    try {
+      cachedAccountsPayload = {
+        supported: accountsApi.isVaultSupported(),
+        hasRollback: typeof accountsApi.hasRollbackSnapshot === "function" ? accountsApi.hasRollbackSnapshot() : false,
+        list: accountsApi.listAccounts(),
+        lastResult: actionResult !== undefined ? actionResult : cachedAccountsPayload.lastResult
+      };
+    } catch (_) {}
+  } else if (actionResult !== undefined) {
+    cachedAccountsPayload = { ...cachedAccountsPayload, lastResult: actionResult };
+  }
+  return cachedAccountsPayload;
+}
+
+function pushAccountsSnapshotToVerifiedPages() {
+  const accountsJson = JSON.stringify(cachedAccountsPayload);
+  for (const entry of activePages.values()) {
+    if (!entry.verified || entry.ws.readyState !== WebSocket.OPEN) continue;
+    entry.ws.send(JSON.stringify({
+      id: nextCdpId(),
+      method: "Runtime.evaluate",
+      params: {
+        expression: `window.__AGY_ACCOUNTS__ = ${accountsJson}; if (window.__AGY_RENDER__) window.__AGY_RENDER__();`,
+        returnByValue: false
+      }
+    }));
+  }
+}
+
+function handleAccountCommand(rawJson) {
+  if (!accountsApi || !rawJson) return;
+  let cmd = null;
+  try {
+    cmd = JSON.parse(rawJson);
+  } catch (_) {
+    return;
+  }
+  if (!cmd || typeof cmd.action !== "string") return;
+
+  if (cmd.action === "sync_meta") {
+    try {
+      const changed = accountsApi.syncActiveAccountMeta(cmd.payload || {});
+      if (changed) refreshAccountsPayload(true);
+    } catch (_) {}
+    return;
+  }
+
+  let res = { ok: false, error: "未知账号操作" };
+  try {
+    if (cmd.action === "save_current") {
+      res = accountsApi.saveCurrentAccount(cmd.payload || {});
+    } else if (cmd.action === "switch") {
+      res = accountsApi.switchAccount(cmd.targetEmail, cmd.currentAccount || {});
+    } else if (cmd.action === "set_label") {
+      res = accountsApi.updateAccountMeta(cmd.email, { label: cmd.label || "" });
+    } else if (cmd.action === "toggle_pin") {
+      res = accountsApi.updateAccountMeta(cmd.email, { pinned: Boolean(cmd.pinned) });
+    } else if (cmd.action === "delete") {
+      res = accountsApi.deleteAccount(cmd.email);
+    } else if (cmd.action === "rollback") {
+      res = accountsApi.rollbackLastSwitch();
+    }
+  } catch (e) {
+    res = { ok: false, error: e.message || String(e) };
+  }
+
+  const actionResult = {
+    id: cmd.id || String(Date.now()),
+    action: cmd.action,
+    ok: Boolean(res.ok),
+    requiresRestart: Boolean(res.requiresRestart),
+    message: res.ok ? (res.message || "操作成功") : (res.error || "操作失败"),
+    at: Date.now()
+  };
+  refreshAccountsPayload(true, actionResult);
+  pushAccountsSnapshotToVerifiedPages();
+}
 
 function readDevToolsActivePort() {
   try {
@@ -407,6 +498,8 @@ function connectPageWebSocket(page) {
         injected: false,
         scriptMtime: 0,
         probeId: null,
+        cmdPollId: null,
+        cmdPollAt: 0,
         lastProbeAt: 0,
         pageId: page.id,
         url: page.url
@@ -431,6 +524,13 @@ function connectPageWebSocket(page) {
               entry.verified = true;
             } else {
               entry.verified = false;
+            }
+          }
+          if (entry.cmdPollId && data.id === entry.cmdPollId) {
+            entry.cmdPollId = null;
+            const rawCmd = data.result?.result?.value;
+            if (entry.verified && typeof rawCmd === "string" && rawCmd.length > 0) {
+              handleAccountCommand(rawCmd);
             }
           }
           if (data.error) {
@@ -536,6 +636,7 @@ async function updateLoop() {
 
     const payload = JSON.stringify(stats);
     const updatePayload = JSON.stringify(updateStatus);
+    const accountsPayload = JSON.stringify(refreshAccountsPayload(false));
 
     for (const entry of verifiedEntries) {
       const scriptChanged = entry.scriptMtime !== scriptMtime;
@@ -544,6 +645,7 @@ async function updateLoop() {
         evalCode = `
           window.__AGY_DATA__ = ${payload};
           window.__AGY_UPDATE__ = ${updatePayload};
+          window.__AGY_ACCOUNTS__ = ${accountsPayload};
           ${clientScript}
         `;
         entry.injected = true;
@@ -552,6 +654,7 @@ async function updateLoop() {
         evalCode = `
           window.__AGY_DATA__ = ${payload};
           window.__AGY_UPDATE__ = ${updatePayload};
+          window.__AGY_ACCOUNTS__ = ${accountsPayload};
           if (window.__AGY_RENDER__) {
             window.__AGY_RENDER__();
           } else {
@@ -568,6 +671,21 @@ async function updateLoop() {
           returnByValue: false
         }
       }));
+
+      // Poll any pending user-initiated account command from this verified Antigravity page
+      if (accountsApi && (!entry.cmdPollId || Date.now() - (entry.cmdPollAt || 0) > 5000)) {
+        const pollId = nextCdpId();
+        entry.cmdPollId = pollId;
+        entry.cmdPollAt = Date.now();
+        entry.ws.send(JSON.stringify({
+          id: pollId,
+          method: "Runtime.evaluate",
+          params: {
+            expression: "typeof window.__AGY_TAKE_ACC_CMD__ === 'function' ? window.__AGY_TAKE_ACC_CMD__() : null",
+            returnByValue: true
+          }
+        }));
+      }
     }
   } catch (_) {
     // Non-fatal, retry next tick

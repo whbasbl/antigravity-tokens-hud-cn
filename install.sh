@@ -28,7 +28,7 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 
 mkdir -p "$INSTALL_DIR"
-FILES=(index.js client_widget.js token_stats.py package.json update.js uninstall.sh)
+FILES=(index.js accounts.js client_widget.js token_stats.py package.json update.js uninstall.sh)
 if [[ "$(uname -s)" == "Darwin" ]]; then
   FILES+=(launch-mac.command)
 fi
@@ -40,7 +40,7 @@ for f in "${FILES[@]}"; do
     curl -fsSL "$REPO_RAW_URL/$f" -o "$INSTALL_DIR/$f"
   fi
 done
-chmod +x "$INSTALL_DIR/index.js" "$INSTALL_DIR/token_stats.py" "$INSTALL_DIR/update.js" "$INSTALL_DIR/uninstall.sh"
+chmod +x "$INSTALL_DIR/index.js" "$INSTALL_DIR/accounts.js" "$INSTALL_DIR/token_stats.py" "$INSTALL_DIR/update.js" "$INSTALL_DIR/uninstall.sh"
 
 # Restart existing daemon if any
 pkill -f "$INSTALL_DIR/index.js" 2>/dev/null || true

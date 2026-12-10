@@ -1,7 +1,7 @@
 {
   "name": "antigravity-tokens-hud-cn",
-  "version": "1.1.7",
-  "description": "Antigravity 中文额度面板（Tokens HUD 汉化增强版）：左侧栏实时显示账号、上下文与 Gemini / Claude / GPT 双窗口额度，支持深浅主题与跨版本自适配",
+  "version": "1.2.0",
+  "description": "Antigravity 中文额度面板（Tokens HUD 汉化增强版）：左侧栏实时显示账号、上下文与 Gemini / Claude / GPT 双窗口额度，内置本地加密多账号管理与切号，支持深浅主题与跨版本自适配",
   "main": "index.js",
   "bin": {
     "antigravity-tokens-hud-cn": "./index.js"
@@ -17,6 +17,7 @@
     "claude",
     "tokens",
     "quota",
+    "account-switcher",
     "hud",
     "chinese"
   ],

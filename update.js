@@ -20,7 +20,7 @@ const { execFileSync, spawn } = require("child_process");
 const REPO = "whbasbl/antigravity-tokens-hud-cn";
 const INSTALL_DIR = __dirname;
 const BACKUP_DIR = path.join(INSTALL_DIR, ".backup");
-const CORE_FILES = ["index.js", "client_widget.js", "token_stats.py", "package.json", "update.js"];
+const CORE_FILES = ["index.js", "accounts.js", "client_widget.js", "token_stats.py", "package.json", "update.js"];
 const WIN_FILES = ["launch-antigravity.vbs", "uninstall.ps1"];
 const MAC_FILES = ["launch-mac.command", "uninstall.sh"];
 const LINUX_FILES = ["uninstall.sh"];
@@ -240,7 +240,7 @@ async function main() {
     for (const f of targetFiles) {
       const dstPath = path.join(INSTALL_DIR, f);
       fs.copyFileSync(path.join(stagingDir, f), dstPath);
-      if (process.platform !== "win32" && (f.endsWith(".sh") || f.endsWith(".command") || f === "index.js" || f === "token_stats.py" || f === "update.js")) {
+      if (process.platform !== "win32" && (f.endsWith(".sh") || f.endsWith(".command") || f === "index.js" || f === "accounts.js" || f === "token_stats.py" || f === "update.js")) {
         try { fs.chmodSync(dstPath, 0o755); } catch (_) {}
       }
     }

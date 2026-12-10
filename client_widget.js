@@ -842,9 +842,82 @@
     return items;
   }
 
+  // --- Zero-port CDP account command queue & helpers ---
+  window.__AGY_ACC_CMD_QUEUE__ = window.__AGY_ACC_CMD_QUEUE__ || [];
+  window.__AGY_TAKE_ACC_CMD__ = function() {
+    if (!Array.isArray(window.__AGY_ACC_CMD_QUEUE__) || window.__AGY_ACC_CMD_QUEUE__.length === 0) {
+      return null;
+    }
+    return window.__AGY_ACC_CMD_QUEUE__.shift();
+  };
+
+  function queueAccountCmd(cmd, pendingText) {
+    const id = `acc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    window.__AGY_ACC_CMD_QUEUE__.push(JSON.stringify({ ...cmd, id }));
+    if (pendingText) {
+      window.__AGY_ACC_PENDING__ = { id, text: pendingText, at: Date.now() };
+      window.__AGY_ACC_DISMISSED_ID__ = null;
+    }
+  }
+
+  function buildQuotaSummary(renderedGroups) {
+    if (!Array.isArray(renderedGroups) || renderedGroups.length === 0) return null;
+    const parts = [];
+    for (const g of renderedGroups) {
+      const shortName = /gemini/i.test(g.label)
+        ? "G"
+        : (/claude/i.test(g.label) ? "C" : (/gpt/i.test(g.label) ? "GPT" : g.label.slice(0, 3)));
+      const vals = g.buckets.slice(0, 2).map(b => `${b.pct}%`).join("/");
+      if (vals) parts.push(`${shortName} ${vals}`);
+    }
+    if (parts.length === 0) return null;
+    return { summary: parts.join(" · "), updatedAt: Date.now() };
+  }
+
+  function buildCurrentAccountPayload(account, renderedGroups) {
+    if (!account || !account.email) return null;
+    return {
+      email: account.email,
+      name: account.name || "",
+      tier: account.tier || "",
+      lastQuota: buildQuotaSummary(renderedGroups)
+    };
+  }
+
+  let lastAccMetaSyncSig = null;
+  let lastAccMetaSyncAt = 0;
+
+  function maybeSyncSavedAccountMeta(account, renderedGroups, savedList) {
+    if (!account || !account.email || !Array.isArray(savedList) || savedList.length === 0) return;
+    const norm = account.email.trim().toLowerCase();
+    const exists = savedList.some(a => String(a.email || "").toLowerCase() === norm);
+    if (!exists) return;
+    const payload = buildCurrentAccountPayload(account, renderedGroups);
+    if (!payload) return;
+    const sig = `${norm}|${payload.name}|${payload.tier}|${payload.lastQuota ? payload.lastQuota.summary : ""}`;
+    const now = Date.now();
+    if (sig !== lastAccMetaSyncSig && now - lastAccMetaSyncAt > 10000) {
+      lastAccMetaSyncSig = sig;
+      lastAccMetaSyncAt = now;
+      queueAccountCmd({ action: "sync_meta", payload }, null);
+    }
+  }
+
   window.__AGY_RENDER__ = async function() {
     const data = window.__AGY_DATA__;
     if (!data) return;
+
+    // Never overwrite the widget DOM while the user is typing inside the inline remark input
+    const existingWidget = document.getElementById("antigravity-token-widget");
+    if (
+      existingWidget &&
+      document.activeElement &&
+      existingWidget.contains(document.activeElement) &&
+      document.activeElement.tagName === "INPUT"
+    ) {
+      applySettingsZhPatch();
+      return;
+    }
 
     const settingsBtn = findSettingsButton();
     if (!settingsBtn) return;
@@ -935,6 +1008,23 @@
       }))
       .filter(g => g.buckets.length > 0);
 
+    // 2.5 Encrypted multi-account state (pushed by index.js, zero tokens in renderer)
+    const accState = window.__AGY_ACCOUNTS__ || { supported: false, hasRollback: false, list: [], lastResult: null };
+    const savedList = Array.isArray(accState.list) ? accState.list : [];
+    if (accState.supported) {
+      maybeSyncSavedAccountMeta(account, renderedGroups, savedList);
+    }
+
+    const nowTs = Date.now();
+    if (window.__AGY_ACC_PENDING__) {
+      const done = accState.lastResult && accState.lastResult.id === window.__AGY_ACC_PENDING__.id;
+      const expired = nowTs - window.__AGY_ACC_PENDING__.at > 15000;
+      if (done || expired) window.__AGY_ACC_PENDING__ = null;
+    }
+    if (window.__AGY_ACC_CONFIRM__ && nowTs - window.__AGY_ACC_CONFIRM__.at > 6000) {
+      window.__AGY_ACC_CONFIRM__ = null;
+    }
+
     const tipLines = [];
     if (account) {
       tipLines.push(
@@ -950,6 +1040,13 @@
 
     const shortTier = account?.tier ? account.tier.replace(/^Google\s+AI\s+/i, "") : "";
     const refreshBusy = Boolean(window.__AGY_REFRESH_BUSY__);
+    const accOpen = Boolean(window.__AGY_ACC_OPEN__);
+    const currentEmailNorm = account?.email ? account.email.trim().toLowerCase() : "";
+    const currentIsSaved = Boolean(currentEmailNorm && savedList.some(a => String(a.email || "").toLowerCase() === currentEmailNorm));
+    const accBtnText = savedList.length > 0 ? `账号(${savedList.length})` : "账号";
+    const accToggleBtnHtml = accState.supported
+      ? `<button type="button" data-agy-toggle-acc="1" title="展开/收起本地加密账号管理与切换面板" style="flex-shrink: 0; font-size: 11px; font-weight: 700; color: ${accOpen ? palette.bg : palette.text}; background: ${accOpen ? palette.text : "transparent"}; border: 1px solid ${accOpen ? palette.text : palette.border}; height: 20px; padding: 0 5px; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; line-height: 1;">${escapeHtml(accBtnText)}</button>`
+      : "";
     const refreshBtnHtml = `<button type="button" data-agy-refresh-quota="1" title="立即强制刷新账号与最新额度" style="flex-shrink: 0; font-size: 12px; font-weight: 700; color: ${palette.text}; background: transparent; border: 1px solid ${palette.border}; width: 22px; height: 20px; padding: 0; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; line-height: 1; opacity: ${refreshBusy ? "0.45" : "1"};">${refreshBusy ? "…" : "↻"}</button>`;
     const accountBlock = account
       ? `
@@ -959,15 +1056,137 @@
           <span style="font-weight: 800; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; ${palette.gradient}">${escapeHtml(account.name || account.email)}</span>
           <div style="display: flex; align-items: center; gap: 4px; flex-shrink: 0;">
             ${shortTier ? `<span style="font-size: 11px; font-weight: 700; color: ${palette.badgeText}; background: ${palette.badgeBg}; border: 1px solid ${palette.badgeBorder}; padding: 0px 6px; border-radius: 4px;">${escapeHtml(shortTier)}</span>` : ""}
+            ${accToggleBtnHtml}
             ${refreshBtnHtml}
           </div>
         </div>
         ${account.email ? `<div style="display: inline-block; max-width: 100%; font-size: 12px; font-weight: 700; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; ${palette.gradient}">${escapeHtml(account.email)}</div>` : ""}
       </div>`
       : `
-      <div style="margin-bottom: 6px; display: flex; justify-content: flex-end;">
+      <div style="margin-bottom: 6px; display: flex; justify-content: flex-end; gap: 4px;">
+        ${accToggleBtnHtml}
         ${refreshBtnHtml}
       </div>`;
+
+    // Restart / operation feedback banner
+    const lastRes = accState.lastResult;
+    const resDismissed = Boolean(lastRes && window.__AGY_ACC_DISMISSED_ID__ === lastRes.id);
+    const showRestartBanner = Boolean(lastRes && lastRes.requiresRestart && !resDismissed);
+    const showRecentBanner = Boolean(
+      !showRestartBanner &&
+      accOpen &&
+      lastRes &&
+      !resDismissed &&
+      lastRes.at &&
+      nowTs - lastRes.at < 20000
+    );
+    const pendingInfo = window.__AGY_ACC_PENDING__;
+    const confirmInfo = window.__AGY_ACC_CONFIRM__;
+    const isRollbackConfirm = Boolean(confirmInfo && confirmInfo.type === "rollback");
+
+    let accBannerHtml = "";
+    if (pendingInfo && accOpen) {
+      accBannerHtml = `
+      <div style="margin-bottom: 6px; padding: 5px 7px; border-radius: 6px; border: 1px solid ${palette.border}; background: ${palette.badgeBg}; font-size: 11px; font-weight: 600; color: ${palette.text};">
+        ${escapeHtml(pendingInfo.text)}
+      </div>`;
+    } else if (showRestartBanner) {
+      accBannerHtml = `
+      <div style="margin-bottom: 7px; padding: 6px 7px; border-radius: 6px; border: 1.5px solid ${palette.text}; background: ${palette.badgeBg}; font-size: 11px; color: ${palette.text};">
+        <div style="font-weight: 700; line-height: 1.35; margin-bottom: 4px;">${escapeHtml(lastRes.message)}</div>
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
+          ${accState.hasRollback ? `<button type="button" data-agy-acc-rollback="1" style="font-size: 10.5px; font-weight: 700; color: ${isRollbackConfirm ? palette.bg : palette.text}; background: ${isRollbackConfirm ? palette.text : palette.bg}; border: 1px solid ${palette.text}; padding: 1px 6px; border-radius: 4px; cursor: pointer;">${isRollbackConfirm ? "确认回滚?" : "撤销回滚"}</button>` : "<span></span>"}
+          <button type="button" data-agy-acc-dismiss="1" style="font-size: 10.5px; font-weight: 600; color: ${palette.text}; background: transparent; border: 1px solid ${palette.border}; padding: 1px 6px; border-radius: 4px; cursor: pointer;">知道了</button>
+        </div>
+      </div>`;
+    } else if (showRecentBanner) {
+      accBannerHtml = `
+      <div style="margin-bottom: 6px; padding: 5px 7px; border-radius: 6px; border: 1px solid ${lastRes.ok ? palette.border : palette.text}; background: ${palette.badgeBg}; display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; color: ${palette.text};">
+        <span style="font-weight: 600; line-height: 1.3; word-break: break-all;">${escapeHtml(lastRes.message)}</span>
+        <button type="button" data-agy-acc-dismiss="1" style="flex-shrink: 0; font-size: 11px; font-weight: 700; color: ${palette.text}; background: transparent; border: none; padding: 0 3px; cursor: pointer;">×</button>
+      </div>`;
+    }
+
+    let accountDrawerHtml = "";
+    if (accState.supported && accOpen) {
+      const saveDisabled = !account?.email || Boolean(pendingInfo);
+      const saveBtnLabel = currentIsSaved ? "更新当前凭据" : "+ 保存当前账号";
+      const rowsHtml = savedList.length > 0
+        ? savedList
+            .map(item => {
+              const email = String(item.email || "");
+              const isCurrent = Boolean(currentEmailNorm && email.toLowerCase() === currentEmailNorm);
+              const isEditing = window.__AGY_ACC_EDITING__ === email;
+              const isSwitchConfirm = Boolean(confirmInfo && confirmInfo.type === "switch" && confirmInfo.email === email);
+              const isDelConfirm = Boolean(confirmInfo && confirmInfo.type === "delete" && confirmInfo.email === email);
+              const titleText = item.label || item.name || email.split("@")[0];
+              const itemTier = item.tier ? item.tier.replace(/^Google\s+AI\s+/i, "") : "";
+              const quotaSummary = item.lastQuota && item.lastQuota.summary ? item.lastQuota.summary : "";
+              const editDraft = isEditing
+                ? (window.__AGY_ACC_EDIT_VAL__ !== undefined ? window.__AGY_ACC_EDIT_VAL__ : (item.label || ""))
+                : "";
+
+              const actionRowHtml = isEditing
+                ? `
+              <div style="display: flex; align-items: center; gap: 4px; margin-top: 5px;">
+                <input type="text" data-agy-acc-label-input="1" data-email="${escapeHtml(email)}" maxlength="32" value="${escapeHtml(editDraft)}" placeholder="备注名（如 主力号）" style="flex: 1; min-width: 0; font-size: 11px; padding: 2px 5px; border-radius: 4px; border: 1px solid ${palette.text}; background: ${palette.bg}; color: ${palette.text}; outline: none; user-select: text;" />
+                <button type="button" data-agy-acc-label-save="1" data-email="${escapeHtml(email)}" style="flex-shrink: 0; font-size: 10.5px; font-weight: 700; color: ${palette.bg}; background: ${palette.text}; border: 1px solid ${palette.text}; padding: 1px 6px; border-radius: 4px; cursor: pointer;">存</button>
+                <button type="button" data-agy-acc-label-cancel="1" style="flex-shrink: 0; font-size: 10.5px; font-weight: 600; color: ${palette.text}; background: transparent; border: 1px solid ${palette.border}; padding: 1px 5px; border-radius: 4px; cursor: pointer;">取消</button>
+              </div>`
+                : `
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-top: 5px;">
+                <div style="display: flex; align-items: center; gap: 4px;">
+                  ${
+                    isCurrent
+                      ? `<span style="font-size: 10.5px; font-weight: 700; color: ${palette.text};">使用中</span>`
+                      : item.hasVault
+                        ? `<button type="button" data-agy-acc-switch="${escapeHtml(email)}" style="font-size: 10.5px; font-weight: 700; color: ${isSwitchConfirm ? palette.bg : palette.badgeText}; background: ${isSwitchConfirm ? palette.text : palette.badgeBg}; border: 1px solid ${isSwitchConfirm ? palette.text : palette.badgeBorder}; padding: 1px 7px; border-radius: 4px; cursor: pointer;">${isSwitchConfirm ? "确认切换?" : "切换"}</button>`
+                        : `<span style="font-size: 10.5px; font-weight: 600; color: ${palette.text};">缺凭据</span>`
+                  }
+                  <button type="button" data-agy-acc-edit="${escapeHtml(email)}" data-label="${escapeHtml(item.label || "")}" style="font-size: 10.5px; font-weight: 600; color: ${palette.text}; background: transparent; border: 1px solid ${palette.border}; padding: 1px 5px; border-radius: 4px; cursor: pointer;">备注</button>
+                </div>
+                <div style="display: flex; align-items: center; gap: 3px;">
+                  <button type="button" data-agy-acc-pin="${escapeHtml(email)}" data-pinned="${item.pinned ? "1" : "0"}" title="${item.pinned ? "取消置顶" : "置顶账号"}" style="font-size: 11px; font-weight: 700; color: ${palette.text}; background: transparent; border: 1px solid ${palette.border}; padding: 0 5px; height: 19px; border-radius: 4px; cursor: pointer; line-height: 1;">${item.pinned ? "★" : "☆"}</button>
+                  <button type="button" data-agy-acc-del="${escapeHtml(email)}" style="font-size: 10.5px; font-weight: 600; color: ${isDelConfirm ? palette.bg : palette.text}; background: ${isDelConfirm ? palette.text : "transparent"}; border: 1px solid ${isDelConfirm ? palette.text : palette.border}; padding: 1px 5px; border-radius: 4px; cursor: pointer;">${isDelConfirm ? "确认?" : "删"}</button>
+                </div>
+              </div>`;
+
+              return `
+            <div style="padding: 6px 7px; margin-top: 5px; border-radius: 6px; border: 1px solid ${isCurrent ? palette.text : palette.border}; background: ${palette.bg};">
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 4px;">
+                <span style="font-size: 11.5px; font-weight: 700; color: ${palette.text}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${item.pinned ? "★ " : ""}${escapeHtml(titleText)}</span>
+                <div style="display: flex; align-items: center; gap: 3px; flex-shrink: 0;">
+                  ${isCurrent ? `<span style="font-size: 10px; font-weight: 700; color: ${palette.bg}; background: ${palette.text}; padding: 0 5px; border-radius: 4px;">当前</span>` : ""}
+                  ${itemTier ? `<span style="font-size: 10px; font-weight: 700; color: ${palette.badgeText}; background: ${palette.badgeBg}; border: 1px solid ${palette.badgeBorder}; padding: 0 4px; border-radius: 4px;">${escapeHtml(itemTier)}</span>` : ""}
+                </div>
+              </div>
+              <div style="font-size: 10.5px; font-weight: 500; color: ${palette.text}; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(email)}</div>
+              ${quotaSummary ? `<div style="font-size: 10.5px; font-weight: 600; color: ${palette.text}; margin-top: 2px;">上次额度：${escapeHtml(quotaSummary)}</div>` : ""}
+              ${actionRowHtml}
+            </div>`;
+            })
+            .join("")
+        : `<div style="margin-top: 5px; padding: 6px 7px; border-radius: 6px; border: 1px dashed ${palette.border}; font-size: 11px; color: ${palette.text}; line-height: 1.45;">暂无已保存账号。点击上方「+ 保存当前账号」即可加密备份当前登录会话；切号后需完全退出并重启 Antigravity 生效。</div>`;
+
+      accountDrawerHtml = `
+      <!-- 0.5 加密账号管理抽屉 -->
+      <div style="margin-bottom: 7px; padding-bottom: 7px; border-bottom: 1px solid ${palette.dividerStrong};">
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 5px;">
+          <span style="font-size: 11.5px; font-weight: 700; color: ${palette.text};">本地加密账号库</span>
+          <button type="button" data-agy-acc-save="1" ${saveDisabled ? "disabled" : ""} style="font-size: 11px; font-weight: 700; color: ${palette.badgeText}; background: ${palette.badgeBg}; border: 1px solid ${palette.badgeBorder}; padding: 1px 7px; border-radius: 4px; cursor: ${saveDisabled ? "not-allowed" : "pointer"}; opacity: ${saveDisabled ? "0.45" : "1"};">${escapeHtml(saveBtnLabel)}</button>
+        </div>
+        ${accBannerHtml}
+        <div style="max-height: 220px; overflow-y: auto;">
+          ${rowsHtml}
+        </div>
+        <div style="margin-top: 5px; display: flex; align-items: center; justify-content: space-between; gap: 4px;">
+          <span style="font-size: 10px; font-weight: 500; color: ${palette.text};">系统加密存储 · 切号后需重启生效</span>
+          ${accState.hasRollback && !showRestartBanner ? `<button type="button" data-agy-acc-rollback="1" style="flex-shrink: 0; font-size: 10px; font-weight: 700; color: ${isRollbackConfirm ? palette.bg : palette.text}; background: ${isRollbackConfirm ? palette.text : "transparent"}; border: 1px solid ${isRollbackConfirm ? palette.text : palette.border}; padding: 0 5px; border-radius: 4px; cursor: pointer;">${isRollbackConfirm ? "确认回滚?" : "回滚凭据"}</button>` : ""}
+        </div>
+      </div>`;
+    } else if (showRestartBanner) {
+      accountDrawerHtml = accBannerHtml;
+    }
 
     const quotaBlocksHtml =
       renderedGroups.length > 0
@@ -1015,6 +1234,7 @@
 
     container.innerHTML = `
       ${accountBlock}
+      ${accountDrawerHtml}
       <!-- 1. 上下文 -->
       <div style="margin-bottom: 7px; padding-bottom: 6px; border-bottom: 1px solid ${palette.dividerSoft};">
         <div style="display: flex; justify-content: space-between; align-items: baseline; gap: 6px; margin-bottom: 4px;">
@@ -1029,6 +1249,170 @@
       ${quotaBlocksHtml}
       ${updateBlockHtml}
     `;
+
+    // Account drawer interactions
+    const toggleAccBtn = container.querySelector('[data-agy-toggle-acc="1"]');
+    if (toggleAccBtn) {
+      toggleAccBtn.onclick = (e) => {
+        e.stopPropagation();
+        window.__AGY_ACC_OPEN__ = !window.__AGY_ACC_OPEN__;
+        window.__AGY_ACC_EDITING__ = null;
+        window.__AGY_ACC_CONFIRM__ = null;
+        if (window.__AGY_RENDER__) window.__AGY_RENDER__();
+      };
+    }
+
+    const saveAccBtn = container.querySelector('[data-agy-acc-save="1"]');
+    if (saveAccBtn) {
+      saveAccBtn.onclick = (e) => {
+        e.stopPropagation();
+        const payload = buildCurrentAccountPayload(account, renderedGroups);
+        if (!payload) return;
+        queueAccountCmd({ action: "save_current", payload }, "正在加密保存当前账号凭据...");
+        if (window.__AGY_RENDER__) window.__AGY_RENDER__();
+      };
+    }
+
+    const dismissBtn = container.querySelector('[data-agy-acc-dismiss="1"]');
+    if (dismissBtn) {
+      dismissBtn.onclick = (e) => {
+        e.stopPropagation();
+        window.__AGY_ACC_DISMISSED_ID__ = lastRes ? lastRes.id : "dismissed";
+        if (window.__AGY_RENDER__) window.__AGY_RENDER__();
+      };
+    }
+
+    const rollbackBtn = container.querySelector('[data-agy-acc-rollback="1"]');
+    if (rollbackBtn) {
+      rollbackBtn.onclick = (e) => {
+        e.stopPropagation();
+        if (window.__AGY_ACC_CONFIRM__ && window.__AGY_ACC_CONFIRM__.type === "rollback") {
+          window.__AGY_ACC_CONFIRM__ = null;
+          queueAccountCmd({ action: "rollback" }, "正在还原切号前凭据...");
+        } else {
+          window.__AGY_ACC_CONFIRM__ = { type: "rollback", email: "", at: Date.now() };
+        }
+        if (window.__AGY_RENDER__) window.__AGY_RENDER__();
+      };
+    }
+
+    for (const btn of container.querySelectorAll("[data-agy-acc-switch]")) {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const targetEmail = btn.getAttribute("data-agy-acc-switch");
+        if (!targetEmail) return;
+        if (
+          window.__AGY_ACC_CONFIRM__ &&
+          window.__AGY_ACC_CONFIRM__.type === "switch" &&
+          window.__AGY_ACC_CONFIRM__.email === targetEmail
+        ) {
+          window.__AGY_ACC_CONFIRM__ = null;
+          const currentAccount = buildCurrentAccountPayload(account, renderedGroups) || {};
+          queueAccountCmd(
+            { action: "switch", targetEmail, currentAccount },
+            `正在切换至 ${targetEmail}...`
+          );
+        } else {
+          window.__AGY_ACC_CONFIRM__ = { type: "switch", email: targetEmail, at: Date.now() };
+        }
+        if (window.__AGY_RENDER__) window.__AGY_RENDER__();
+      };
+    }
+
+    for (const btn of container.querySelectorAll("[data-agy-acc-pin]")) {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const email = btn.getAttribute("data-agy-acc-pin");
+        const curPinned = btn.getAttribute("data-pinned") === "1";
+        if (!email) return;
+        queueAccountCmd({ action: "toggle_pin", email, pinned: !curPinned }, null);
+      };
+    }
+
+    for (const btn of container.querySelectorAll("[data-agy-acc-del]")) {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const email = btn.getAttribute("data-agy-acc-del");
+        if (!email) return;
+        if (
+          window.__AGY_ACC_CONFIRM__ &&
+          window.__AGY_ACC_CONFIRM__.type === "delete" &&
+          window.__AGY_ACC_CONFIRM__.email === email
+        ) {
+          window.__AGY_ACC_CONFIRM__ = null;
+          queueAccountCmd({ action: "delete", email }, `正在删除 ${email}...`);
+        } else {
+          window.__AGY_ACC_CONFIRM__ = { type: "delete", email, at: Date.now() };
+        }
+        if (window.__AGY_RENDER__) window.__AGY_RENDER__();
+      };
+    }
+
+    for (const btn of container.querySelectorAll("[data-agy-acc-edit]")) {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const email = btn.getAttribute("data-agy-acc-edit");
+        const curLabel = btn.getAttribute("data-label") || "";
+        window.__AGY_ACC_EDITING__ = email;
+        window.__AGY_ACC_EDIT_VAL__ = curLabel;
+        window.__AGY_ACC_CONFIRM__ = null;
+        if (window.__AGY_RENDER__) await window.__AGY_RENDER__();
+        const inp = document.querySelector('#antigravity-token-widget [data-agy-acc-label-input="1"]');
+        if (inp) {
+          inp.focus();
+          try { inp.setSelectionRange(inp.value.length, inp.value.length); } catch (_) {}
+        }
+      };
+    }
+
+    const labelInput = container.querySelector('[data-agy-acc-label-input="1"]');
+    if (labelInput) {
+      const commitLabel = () => {
+        const email = labelInput.getAttribute("data-email");
+        const val = labelInput.value.trim();
+        window.__AGY_ACC_EDITING__ = null;
+        window.__AGY_ACC_EDIT_VAL__ = undefined;
+        try { labelInput.blur(); } catch (_) {}
+        if (email) {
+          queueAccountCmd({ action: "set_label", email, label: val }, "正在保存备注...");
+        }
+        if (window.__AGY_RENDER__) window.__AGY_RENDER__();
+      };
+      labelInput.onclick = (e) => e.stopPropagation();
+      labelInput.oninput = () => {
+        window.__AGY_ACC_EDIT_VAL__ = labelInput.value;
+      };
+      labelInput.onkeydown = (e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") {
+          e.preventDefault();
+          commitLabel();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          window.__AGY_ACC_EDITING__ = null;
+          window.__AGY_ACC_EDIT_VAL__ = undefined;
+          try { labelInput.blur(); } catch (_) {}
+          if (window.__AGY_RENDER__) window.__AGY_RENDER__();
+        }
+      };
+      const labelSaveBtn = container.querySelector('[data-agy-acc-label-save="1"]');
+      if (labelSaveBtn) {
+        labelSaveBtn.onclick = (e) => {
+          e.stopPropagation();
+          commitLabel();
+        };
+      }
+      const labelCancelBtn = container.querySelector('[data-agy-acc-label-cancel="1"]');
+      if (labelCancelBtn) {
+        labelCancelBtn.onclick = (e) => {
+          e.stopPropagation();
+          window.__AGY_ACC_EDITING__ = null;
+          window.__AGY_ACC_EDIT_VAL__ = undefined;
+          try { labelInput.blur(); } catch (_) {}
+          if (window.__AGY_RENDER__) window.__AGY_RENDER__();
+        };
+      }
+    }
 
     const refreshBtn = container.querySelector('[data-agy-refresh-quota="1"]');
     if (refreshBtn) {

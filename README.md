@@ -18,7 +18,7 @@
 
 ```text
 ┌────────────────────────────────────┐
-│ 你的昵称                      [Pro] │  ← 彩色渐变文字 + 套餐徽章
+│ 你的昵称        [Pro] [账号(2)] [↻] │  ← 彩色渐变文字 + 套餐 + 账号管理 + 刷新
 │ yourname@gmail.com                 │
 ├────────────────────────────────────┤
 │ 上下文 · gemini-4-neon  28.8% (288k/1M)
@@ -43,7 +43,7 @@
 
 ## 核心特色
 
-- **顶部彩色渐变账号栏**：一眼看清当前登录的是哪个账号、邮箱和订阅套餐（Pro / Ultra 等），多号切换不迷糊。
+- **顶部彩色渐变账号栏 + 本地加密多账号管理与切号**：一眼看清当前登录账号、邮箱和套餐；点击右上角 **`账号`** 按钮即可在面板内展开本地加密账号库（支持「保存当前账号」、自定义备注、置顶、删除、一键切换凭据及切号前回滚），也支持脱离界面直接通过 `node accounts.js` CLI 管理。全程零明文落盘（Windows DPAPI `CurrentUser` / macOS Keychain / Linux `secret-tool`），不新增任何本地 HTTP 监听端口。
 - **实时会话上下文监控**：只读解析本机对话数据库，切换对话秒级更新当前模型与上下文占比。
 - **全模型双窗口额度常驻 + 实时强制刷新**：同步展示 **Gemini 额度** 与 **Claude / GPT 额度** 的「5 小时」和「每周」剩余百分比及重置倒计时；检测到对话 Token 变动或切号时自动触发 `forceRefresh: true` 云端刷新（10 秒防抖），平时每 30 秒自动强制同步，面板右上角还提供 `↻` 按钮一键立即刷新（**无需打开设置页**也能保持准确）。
 - **深浅主题自动适配**：自动跟随客户端浅色/深色主题——浅色模式呈现纯白底 + 纯黑不透明字体与进度条，深色模式自动切换暗底亮字，账号栏始终为彩色渐变。
@@ -103,6 +103,40 @@ bash ./install.sh
 
 - **macOS 使用方式**：安装脚本会自动配置 LaunchAgent 后台自启（补齐完整 `PATH`），并在桌面生成一键启动器 **「Antigravity (中文额度面板).command」**。请先按 `Cmd+Q` 完全退出 Antigravity，再双击该桌面图标即可自动以 `127.0.0.1` + 随机高端口启动（如本机装有 `antigravity-hans` 也会自动优先调用）。*(注：macOS 分支已完成代码加固与语法校验，暂未在物理 Mac 上实机验证，欢迎提 Issue 反馈。)*
 - **Linux 使用方式**：启动客户端时需附带本机调试端口参数，建议绑定 `127.0.0.1` 并使用随机高端口，例如：`--remote-debugging-address=127.0.0.1 --remote-debugging-port=59123`。
+
+---
+
+## 多账号管理与一键切号（本地加密存储）
+
+内置了借鉴自 [BoyGR/antigravity-account-switcher](https://github.com/BoyGR/antigravity-account-switcher) 的**合规会话捕获式**多账号管理功能（**不内置任何第三方 OAuth 密钥，始终通过官方 Antigravity 客户端完成 Google 登录**），同时支持 **HUD 面板内嵌操作** 与 **命令行 CLI**：
+
+### 在 HUD 面板中使用（推荐）
+
+1. **保存第 1 个账号**：在官方客户端正常登录账号 A，点击 HUD 面板右上角 **`账号`** 展开抽屉，点击 **`+ 保存当前账号`**（凭据将以系统加密形式保存到本地）。
+2. **保存更多账号**：在官方客户端内退出登录并登录账号 B，再次点击 **`账号`** → **`+ 保存当前账号`**。
+3. **管理与一键切换**：
+   - 支持为每个账号添加**自定义备注**（如“主力号”“备用 Pro”）、**置顶（★）**、查看**上次同步额度摘要**以及**删除**；
+   - 点击目标账号的 **`切换`** → **`确认切换?`**，工具会先自动为当前登录账号做一份加密备份与回滚快照，再将目标账号凭据写入系统凭据库（`gemini:antigravity`）；
+   - **安全重启生效**：本工具不会强杀正在生成回复的 Antigravity 进程，切号后会提示您**完全退出（含托盘图标）并重新打开 Antigravity** 即可生效；如需撤销，可随时点击 **`撤销回滚`** 恢复切号前的系统凭据。
+
+### 独立命令行 CLI（无需启动 HUD 也能用）
+
+```powershell
+# Windows (PowerShell) —— macOS / Linux 将路径替换为 ~/.antigravity-tokens-hud/accounts.js
+node "$env:USERPROFILE\.antigravity-tokens-hud\accounts.js" list
+node "$env:USERPROFILE\.antigravity-tokens-hud\accounts.js" save yourname@gmail.com --label 主力号
+node "$env:USERPROFILE\.antigravity-tokens-hud\accounts.js" switch another@gmail.com
+node "$env:USERPROFILE\.antigravity-tokens-hud\accounts.js" label yourname@gmail.com 工作主力
+node "$env:USERPROFILE\.antigravity-tokens-hud\accounts.js" pin yourname@gmail.com
+node "$env:USERPROFILE\.antigravity-tokens-hud\accounts.js" rollback
+node "$env:USERPROFILE\.antigravity-tokens-hud\accounts.js" delete old@gmail.com
+```
+
+### 凭据加密与隐私机制
+
+- **零明文落盘**：`accounts.json` 仅存非敏感元数据（邮箱、昵称、套餐、备注、置顶、上次额度摘要）；实际 OAuth 凭据在 Windows 下以 **DPAPI (`CurrentUser`)** 加密存于 `~/.antigravity-tokens-hud/vault/*.dpapi`（仅当前 Windows 登录用户可解密），macOS 存于系统**钥匙串**（`antigravity-hud-vault`），Linux 存于 `secret-tool` 密钥环。
+- **零新增监听端口 & 零凭据传入前端**：HUD 面板指令复用经过 Google 数字签名校验的既有 CDP 通道，原始凭据全程留在本地 Node 进程与操作系统凭据库之间，**绝不传给渲染层或 `window` 全局对象**。
+- **卸载清理提示**：执行 `uninstall.ps1` / `uninstall.sh` 会一并移除本地加密备份库（不会影响 Antigravity 当前正在使用的系统登录态）。
 
 ---
 
@@ -186,6 +220,7 @@ bash ~/.antigravity-tokens-hud/uninstall.sh
 
 ## 致谢与开源协议
 
-本项目基于 [myslithell/antigravity-tokens-hud](https://github.com/myslithell/antigravity-tokens-hud)（MIT 协议）二次开发并深度中文化增强，感谢原作者的开源工作。
+- 实时侧栏 HUD 框架基于 [myslithell/antigravity-tokens-hud](https://github.com/myslithell/antigravity-tokens-hud)（MIT 协议）二次开发并深度中文化增强；
+- 合规会话捕获与多账号切换设计借鉴自 [BoyGR/antigravity-account-switcher](https://github.com/BoyGR/antigravity-account-switcher)（MIT 协议）。
 
-本项目以 [MIT License](LICENSE) 开源发布。
+感谢上述原作者的开源工作。本项目以 [MIT License](LICENSE) 开源发布。

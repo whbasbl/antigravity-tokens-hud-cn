@@ -81,7 +81,7 @@ Write-Host "[OK] Python 3 就绪" -ForegroundColor Green
 
 # 4. Copy / Download HUD files
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-$files = @("index.js", "client_widget.js", "token_stats.py", "package.json", "update.js", "launch-antigravity.vbs", "uninstall.ps1")
+$files = @("index.js", "accounts.js", "client_widget.js", "token_stats.py", "package.json", "update.js", "launch-antigravity.vbs", "uninstall.ps1")
 foreach ($f in $files) {
     if ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot $f))) {
         Copy-Item (Join-Path $PSScriptRoot $f) (Join-Path $InstallDir $f) -Force
