@@ -614,14 +614,15 @@
     return byPool.size > 0 ? Array.from(byPool.values()) : null;
   }
 
-  async function invokeQuotaSummary(rpcHolder, quotaMethod) {
-    // New Antigravity cloudCodeService expects boolean forceRefresh (false);
-    // older RPC clients expect an object ({}). Try boolean first, then object fallback.
-    for (const arg of [false, {}]) {
+  async function invokeQuotaSummary(rpcHolder, quotaMethod, forceRefresh = false) {
+    // New Antigravity cloudCodeService expects boolean forceRefresh;
+    // older RPC clients expect an object ({ forceRefresh } or {}).
+    const args = forceRefresh ? [true, false, { forceRefresh: true }, {}] : [false, {}];
+    for (const arg of args) {
       try {
         const res = await Promise.race([
           rpcHolder[quotaMethod](arg),
-          new Promise(r => setTimeout(() => r(null), 2500))
+          new Promise(r => setTimeout(() => r(null), 3500))
         ]);
         const groups = res?.response?.groups || res?.groups;
         if (isValidQuotaGroups(groups)) return groups;
@@ -636,21 +637,30 @@
     );
   }
 
-  async function fetchOfficialQuotas() {
+  async function fetchOfficialQuotas(forceRefresh = false) {
     try {
       const handles = getAntigravityHandles();
-      // Tier 1: Redux RTK Query cache when active (zero network calls)
-      if (handles.reduxStore) {
+      const rpcHolder = handles.quotaClient || handles.userClient;
+      const quotaMethod = rpcHolder ? looksLikeQuotaRpcObj(rpcHolder) : null;
+
+      // When forceRefresh is requested, bypass potentially stale Redux cache and call cloudCodeService(true) directly
+      if (forceRefresh && rpcHolder && quotaMethod) {
+        const groups = await invokeQuotaSummary(rpcHolder, quotaMethod, true);
+        if (groups) return groups;
+      }
+
+      // Tier 1: Redux RTK Query cache when active (fast initial paint)
+      if (!forceRefresh && handles.reduxStore) {
         const groups = extractGroupsFromReduxState(handles.reduxStore.getState());
         if (groups) return groups;
       }
-      // Tier 2 & 3: Direct cloudCodeService / quota summary RPC (works even when Settings is closed)
-      const rpcHolder = handles.quotaClient || handles.userClient;
-      const quotaMethod = rpcHolder ? looksLikeQuotaRpcObj(rpcHolder) : null;
+
+      // Tier 2 & 3: Direct cloudCodeService / quota summary RPC
       if (rpcHolder && quotaMethod) {
-        const groups = await invokeQuotaSummary(rpcHolder, quotaMethod);
+        const groups = await invokeQuotaSummary(rpcHolder, quotaMethod, forceRefresh);
         if (groups) return groups;
       }
+
       // Tier 4: Fallback to listAvailableModels quotaInfo
       if (handles.userClient && typeof handles.userClient.listAvailableModels === "function") {
         const lm = await Promise.race([
@@ -712,40 +722,75 @@
 
   let cachedQuotas = null;
   let lastQuotaFetch = 0;
+  let lastForceQuotaFetch = 0;
   let quotaMissCount = 0;
+  let quotaRefreshPending = false;
+  let quotaInFlight = false;
+  let quotaDebounceTimer = null;
+  let lastObservedUsageSig = null;
+  let lastObservedAccountEmail = null;
+
   let cachedAccount = null;
   let lastAccountFetch = 0;
   let accountMissCount = 0;
 
-  async function getQuotas() {
+  function scheduleTriggeredQuotaRefresh(delayMs = 1500) {
+    if (quotaDebounceTimer) clearTimeout(quotaDebounceTimer);
+    quotaDebounceTimer = setTimeout(() => {
+      quotaDebounceTimer = null;
+      const now = Date.now();
+      if (now - lastForceQuotaFetch >= 10000) {
+        quotaRefreshPending = true;
+        if (window.__AGY_RENDER__) window.__AGY_RENDER__();
+      }
+    }, delayMs);
+  }
+
+  async function getQuotas(manualForce = false) {
     const now = Date.now();
-    const interval = hasDetailedWindows(cachedQuotas) ? 15000 : 4000;
-    if (!cachedQuotas || now - lastQuotaFetch > interval) {
+    const wantPeriodicForce = !cachedQuotas || now - lastForceQuotaFetch >= 30000;
+    const wantTriggeredForce = quotaRefreshPending && now - lastForceQuotaFetch >= 10000;
+    const shouldForce = manualForce || wantPeriodicForce || wantTriggeredForce;
+    const interval = hasDetailedWindows(cachedQuotas) ? 30000 : 4000;
+
+    if (!quotaInFlight && (shouldForce || now - lastQuotaFetch > interval)) {
+      quotaInFlight = true;
+      quotaRefreshPending = false;
       lastQuotaFetch = now;
-      const q = await fetchOfficialQuotas();
-      if (q) {
-        // Never overwrite detailed 5h/weekly quota cache with degraded single-bucket fallback
-        if (hasDetailedWindows(q) || !hasDetailedWindows(cachedQuotas)) {
-          cachedQuotas = q;
-        }
-        quotaMissCount = 0;
-      } else {
-        quotaMissCount++;
-        if (quotaMissCount >= 3) {
+      if (shouldForce) lastForceQuotaFetch = now;
+      try {
+        const q = await fetchOfficialQuotas(shouldForce);
+        if (q) {
+          if (hasDetailedWindows(q) || !hasDetailedWindows(cachedQuotas)) {
+            cachedQuotas = q;
+          }
           quotaMissCount = 0;
-          getAntigravityHandles(true);
+        } else {
+          quotaMissCount++;
+          if (quotaMissCount >= 3) {
+            quotaMissCount = 0;
+            getAntigravityHandles(true);
+          }
         }
+      } finally {
+        quotaInFlight = false;
       }
     }
     return cachedQuotas;
   }
 
-  async function getUserAccount() {
+  async function getUserAccount(manualForce = false) {
     const now = Date.now();
-    if (!cachedAccount || now - lastAccountFetch > 15000) {
+    if (manualForce || !cachedAccount || now - lastAccountFetch > 15000) {
       lastAccountFetch = now;
       const acc = await fetchUserAccount();
       if (acc) {
+        if (lastObservedAccountEmail && acc.email && acc.email !== lastObservedAccountEmail) {
+          // Account switched: immediately refresh quota for the new account
+          lastForceQuotaFetch = 0;
+          quotaRefreshPending = true;
+        }
+        lastObservedAccountEmail = acc.email || lastObservedAccountEmail;
         cachedAccount = acc;
         accountMissCount = 0;
       } else {
@@ -871,8 +916,18 @@
     const maxK = (session.max_context || 1000000) >= 1000000 ? "1M" : fmtK(session.max_context);
     const modelName = getActiveModelName();
 
-    // 2. Official Quota Summary & Account Info (multi-tier auto-adaptive)
-    const [quotaGroups, account] = await Promise.all([getQuotas(), getUserAccount()]);
+    // Detect token usage change (e.g. a new model reply finished) to trigger timely quota refresh
+    const usageSig = `${activeId || ""}:${session.context_size || 0}:${session.output_tokens || 0}`;
+    if (lastObservedUsageSig !== null && usageSig !== lastObservedUsageSig) {
+      scheduleTriggeredQuotaRefresh(1500);
+    }
+    lastObservedUsageSig = usageSig;
+
+    // 2. Official Quota Summary & Account Info (multi-tier auto-adaptive + timely forceRefresh)
+    const manualForce = Boolean(window.__AGY_MANUAL_REFRESH__);
+    window.__AGY_MANUAL_REFRESH__ = false;
+    const account = await getUserAccount(manualForce);
+    const quotaGroups = await getQuotas(manualForce);
     const renderedGroups = (quotaGroups || [])
       .map((g, idx) => ({
         label: formatGroupLabel(g.displayName, idx),
@@ -894,17 +949,25 @@
     container.title = tipLines.join("\n");
 
     const shortTier = account?.tier ? account.tier.replace(/^Google\s+AI\s+/i, "") : "";
+    const refreshBusy = Boolean(window.__AGY_REFRESH_BUSY__);
+    const refreshBtnHtml = `<button type="button" data-agy-refresh-quota="1" title="立即强制刷新账号与最新额度" style="flex-shrink: 0; font-size: 12px; font-weight: 700; color: ${palette.text}; background: transparent; border: 1px solid ${palette.border}; width: 22px; height: 20px; padding: 0; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; line-height: 1; opacity: ${refreshBusy ? "0.45" : "1"};">${refreshBusy ? "…" : "↻"}</button>`;
     const accountBlock = account
       ? `
       <!-- 0. 当前账号 -->
       <div style="margin-bottom: 7px; padding-bottom: 6px; border-bottom: 1px solid ${palette.dividerStrong};">
         <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
           <span style="font-weight: 800; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; ${palette.gradient}">${escapeHtml(account.name || account.email)}</span>
-          ${shortTier ? `<span style="flex-shrink: 0; font-size: 11px; font-weight: 700; color: ${palette.badgeText}; background: ${palette.badgeBg}; border: 1px solid ${palette.badgeBorder}; padding: 0px 6px; border-radius: 4px;">${escapeHtml(shortTier)}</span>` : ""}
+          <div style="display: flex; align-items: center; gap: 4px; flex-shrink: 0;">
+            ${shortTier ? `<span style="font-size: 11px; font-weight: 700; color: ${palette.badgeText}; background: ${palette.badgeBg}; border: 1px solid ${palette.badgeBorder}; padding: 0px 6px; border-radius: 4px;">${escapeHtml(shortTier)}</span>` : ""}
+            ${refreshBtnHtml}
+          </div>
         </div>
         ${account.email ? `<div style="display: inline-block; max-width: 100%; font-size: 12px; font-weight: 700; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; ${palette.gradient}">${escapeHtml(account.email)}</div>` : ""}
       </div>`
-      : "";
+      : `
+      <div style="margin-bottom: 6px; display: flex; justify-content: flex-end;">
+        ${refreshBtnHtml}
+      </div>`;
 
     const quotaBlocksHtml =
       renderedGroups.length > 0
@@ -966,6 +1029,24 @@
       ${quotaBlocksHtml}
       ${updateBlockHtml}
     `;
+
+    const refreshBtn = container.querySelector('[data-agy-refresh-quota="1"]');
+    if (refreshBtn) {
+      refreshBtn.onclick = async (e) => {
+        e.stopPropagation();
+        if (window.__AGY_REFRESH_BUSY__) return;
+        window.__AGY_REFRESH_BUSY__ = true;
+        refreshBtn.textContent = "…";
+        refreshBtn.style.opacity = "0.45";
+        try {
+          window.__AGY_MANUAL_REFRESH__ = true;
+          if (window.__AGY_RENDER__) await window.__AGY_RENDER__();
+        } finally {
+          window.__AGY_REFRESH_BUSY__ = false;
+          if (window.__AGY_RENDER__) window.__AGY_RENDER__();
+        }
+      };
+    }
 
     if (showUpdate) {
       const copyBtn = container.querySelector('[data-agy-copy-update="1"]');
