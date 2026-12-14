@@ -17,7 +17,16 @@
 2. **左侧栏常驻中文额度面板**（当前账号、对话上下文、Gemini / Claude / GPT 双窗口实时剩余额度）；
 3. **本地加密多账号管理与切号**（Windows DPAPI / macOS 钥匙串 / Linux 密钥环加密存储）。
 
-### 面板显示效果示意
+## 效果预览
+
+![全界面中文汉化与侧栏实时额度面板总览](docs/images/x-card-1-overview.png)
+
+![本地加密多账号管理与深浅双主题自动适配](docs/images/x-card-2-accounts-themes.png)
+
+![三平台一键安装与安全校验速查卡](docs/images/x-card-3-install-guide.png)
+
+<details>
+<summary>点击展开文本版面板结构示意</summary>
 
 ```text
 ┌────────────────────────────────────┐
@@ -41,6 +50,8 @@
 └────────────────────────────────────┘
   [ ⚙ 设置 ]
 ```
+
+</details>
 
 ---
 
