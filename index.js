@@ -25,6 +25,7 @@ function getDevToolsFilePath() {
 
 const DEVTOOLS_FILE = getDevToolsFilePath();
 const TOKEN_STATS_SCRIPT = path.join(__dirname, "token_stats.py");
+const I18N_SCRIPT_PATH = path.join(__dirname, "i18n_zh.js");
 const CLIENT_SCRIPT_PATH = path.join(__dirname, "client_widget.js");
 const CONFIG_FILE = path.join(__dirname, "config.json");
 const PACKAGE_FILE = path.join(__dirname, "package.json");
@@ -131,6 +132,24 @@ const activePages = new Map();
 let verifiedTarget = null; // { port, pid, exe, verifiedAt }
 let lastVerifyAttemptAt = 0;
 let isUpdating = false;
+
+let cachedI18nMtime = 0;
+let cachedI18nScript = "";
+let cachedClientMtime = 0;
+let cachedClientScript = "";
+
+function readScriptCached(filePath, prevMtime, prevCode) {
+  try {
+    const st = fs.statSync(filePath);
+    const mtime = st.mtimeMs || 0;
+    if (mtime !== prevMtime || !prevCode) {
+      return { mtime, code: fs.readFileSync(filePath, "utf8") };
+    }
+    return { mtime: prevMtime, code: prevCode };
+  } catch (_) {
+    return { mtime: 0, code: "" };
+  }
+}
 
 let cachedAccountsPayload = { supported: false, hasRollback: false, list: [], lastResult: null };
 let lastAccountsRefreshAt = 0;
@@ -496,6 +515,7 @@ function connectPageWebSocket(page) {
         ws,
         verified: false,
         injected: false,
+        i18nMtime: 0,
         scriptMtime: 0,
         probeId: null,
         cmdPollId: null,
@@ -528,9 +548,19 @@ function connectPageWebSocket(page) {
           }
           if (entry.cmdPollId && data.id === entry.cmdPollId) {
             entry.cmdPollId = null;
-            const rawCmd = data.result?.result?.value;
-            if (entry.verified && typeof rawCmd === "string" && rawCmd.length > 0) {
-              handleAccountCommand(rawCmd);
+            const rawPoll = data.result?.result?.value;
+            if (entry.verified && typeof rawPoll === "string" && rawPoll.length > 0) {
+              try {
+                const parsed = JSON.parse(rawPoll);
+                if (parsed && parsed.alive === false) {
+                  entry.injected = false;
+                }
+                if (parsed && typeof parsed.cmd === "string" && parsed.cmd.length > 0) {
+                  handleAccountCommand(parsed.cmd);
+                }
+              } catch (_) {
+                handleAccountCommand(rawPoll);
+              }
             }
           }
           if (data.error) {
@@ -626,40 +656,39 @@ async function updateLoop() {
     const stats = await fetchTokenStats();
     if (!stats) return;
 
-    let clientScript = "";
-    let scriptMtime = 0;
-    try {
-      const st = fs.statSync(CLIENT_SCRIPT_PATH);
-      scriptMtime = st.mtimeMs || 0;
-      clientScript = fs.readFileSync(CLIENT_SCRIPT_PATH, "utf8");
-    } catch (_) {}
+    const i18nFile = readScriptCached(I18N_SCRIPT_PATH, cachedI18nMtime, cachedI18nScript);
+    cachedI18nMtime = i18nFile.mtime;
+    cachedI18nScript = i18nFile.code;
+
+    const clientFile = readScriptCached(CLIENT_SCRIPT_PATH, cachedClientMtime, cachedClientScript);
+    cachedClientMtime = clientFile.mtime;
+    cachedClientScript = clientFile.code;
 
     const payload = JSON.stringify(stats);
     const updatePayload = JSON.stringify(updateStatus);
     const accountsPayload = JSON.stringify(refreshAccountsPayload(false));
 
     for (const entry of verifiedEntries) {
-      const scriptChanged = entry.scriptMtime !== scriptMtime;
+      const i18nChanged = cachedI18nMtime > 0 && entry.i18nMtime !== cachedI18nMtime;
+      const scriptChanged = entry.scriptMtime !== cachedClientMtime;
       let evalCode = "";
-      if (!entry.injected || scriptChanged) {
+      if (!entry.injected || i18nChanged || scriptChanged) {
         evalCode = `
+          ${cachedI18nScript}
           window.__AGY_DATA__ = ${payload};
           window.__AGY_UPDATE__ = ${updatePayload};
           window.__AGY_ACCOUNTS__ = ${accountsPayload};
-          ${clientScript}
+          ${cachedClientScript}
         `;
         entry.injected = true;
-        entry.scriptMtime = scriptMtime;
+        entry.i18nMtime = cachedI18nMtime;
+        entry.scriptMtime = cachedClientMtime;
       } else {
         evalCode = `
           window.__AGY_DATA__ = ${payload};
           window.__AGY_UPDATE__ = ${updatePayload};
           window.__AGY_ACCOUNTS__ = ${accountsPayload};
-          if (window.__AGY_RENDER__) {
-            window.__AGY_RENDER__();
-          } else {
-            ${clientScript}
-          }
+          if (window.__AGY_RENDER__) window.__AGY_RENDER__();
         `;
       }
 
@@ -672,16 +701,17 @@ async function updateLoop() {
         }
       }));
 
-      // Poll any pending user-initiated account command from this verified Antigravity page
-      if (accountsApi && (!entry.cmdPollId || Date.now() - (entry.cmdPollAt || 0) > 5000)) {
+      // Poll widget liveness (to auto-reinject on page reload) and any pending account command
+      if (!entry.cmdPollId || Date.now() - (entry.cmdPollAt || 0) > 5000) {
         const pollId = nextCdpId();
         entry.cmdPollId = pollId;
         entry.cmdPollAt = Date.now();
+        const requireI18n = cachedI18nMtime > 0 ? "Boolean(window.__AGY_ZH_I18N__) && " : "";
         entry.ws.send(JSON.stringify({
           id: pollId,
           method: "Runtime.evaluate",
           params: {
-            expression: "typeof window.__AGY_TAKE_ACC_CMD__ === 'function' ? window.__AGY_TAKE_ACC_CMD__() : null",
+            expression: `JSON.stringify({ alive: ${requireI18n}Boolean(window.__AGY_RENDER__), cmd: typeof window.__AGY_TAKE_ACC_CMD__ === "function" ? window.__AGY_TAKE_ACC_CMD__() : null })`,
             returnByValue: true
           }
         }));

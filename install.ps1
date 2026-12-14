@@ -81,7 +81,7 @@ Write-Host "[OK] Python 3 就绪" -ForegroundColor Green
 
 # 4. Copy / Download HUD files
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-$files = @("index.js", "accounts.js", "client_widget.js", "token_stats.py", "package.json", "update.js", "launch-antigravity.vbs", "uninstall.ps1")
+$files = @("index.js", "i18n_zh.js", "accounts.js", "client_widget.js", "token_stats.py", "package.json", "update.js", "launch-antigravity.vbs", "uninstall.ps1")
 foreach ($f in $files) {
     if ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot $f))) {
         Copy-Item (Join-Path $PSScriptRoot $f) (Join-Path $InstallDir $f) -Force
@@ -105,28 +105,15 @@ if (-not (Test-Path "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe") -a
     $agyIcon = "$env:ProgramFiles\Antigravity\Antigravity.exe,0"
 }
 
-$hansExe = "$env:LOCALAPPDATA\Programs\antigravity-hans\antigravity-hans.exe"
 $cnLnk = Join-Path $desktop "Antigravity 中文.lnk"
-if ((Test-Path $hansExe) -and (Test-Path $cnLnk)) {
-    $lnk = $ws.CreateShortcut($cnLnk)
-    $lnk.TargetPath = "$env:SystemRoot\System32\wscript.exe"
-    $lnk.Arguments = "`"$vbsPath`""
-    $lnk.WorkingDirectory = $InstallDir
-    $lnk.IconLocation = $agyIcon
-    $lnk.Description = "Antigravity 中文 + Tokens HUD"
-    $lnk.Save()
-    Write-Host "[OK] 已检测到 antigravity-hans，已合并更新桌面快捷方式：Antigravity 中文" -ForegroundColor Green
-} else {
-    $hudLnk = Join-Path $desktop "Antigravity (Tokens HUD).lnk"
-    $lnk = $ws.CreateShortcut($hudLnk)
-    $lnk.TargetPath = "$env:SystemRoot\System32\wscript.exe"
-    $lnk.Arguments = "`"$vbsPath`""
-    $lnk.WorkingDirectory = $InstallDir
-    $lnk.IconLocation = $agyIcon
-    $lnk.Description = "Antigravity + Tokens HUD CN"
-    $lnk.Save()
-    Write-Host "[OK] 已创建桌面一键快捷方式：Antigravity (Tokens HUD)" -ForegroundColor Green
-}
+$lnk = $ws.CreateShortcut($cnLnk)
+$lnk.TargetPath = "$env:SystemRoot\System32\wscript.exe"
+$lnk.Arguments = "`"$vbsPath`""
+$lnk.WorkingDirectory = $InstallDir
+$lnk.IconLocation = $agyIcon
+$lnk.Description = "Antigravity 中文版（内置全界面汉化 + 额度面板 + 多账号切换）"
+$lnk.Save()
+Write-Host "[OK] 已创建桌面一键快捷方式：Antigravity 中文" -ForegroundColor Green
 
 # 7. Start HUD background daemon
 cscript.exe //nologo $vbsPath /hud-only | Out-Null

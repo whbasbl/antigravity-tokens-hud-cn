@@ -1,7 +1,7 @@
-<h1 align="center">Antigravity 中文额度面板</h1>
+<h1 align="center">Antigravity 中文一体化增强套件</h1>
 
 <p align="center">
-  <b>Antigravity Tokens HUD 中文增强版 · 看清账号、上下文与全模型剩余额度</b>
+  <b>全界面零改包中文汉化 · 实时中文额度面板 · 本地加密多账号一键切换（单项目开箱即用）</b>
 </p>
 
 <p align="center">
@@ -12,14 +12,17 @@
 
 ---
 
-为 **Google Antigravity 2.0** 桌面客户端打造的轻量级**纯中文侧栏实时监控面板**，不修改官方安装文件（`app.asar`），直接在左侧栏「设置」按钮上方常驻展示当前账号、对话上下文用量与各模型剩余额度。
+为 **Google Antigravity 2.0** 桌面客户端打造的**三合一纯中文增强套件**，**无需再额外部署其他汉化项目**，也**不修改官方安装文件（`app.asar`）**——一次安装即可同时获得：
+1. **全界面零改包实时中文汉化**（支持在面板右上角 `中 / EN` 一键热切换，严格隔离代码与对话正文）；
+2. **左侧栏常驻中文额度面板**（当前账号、对话上下文、Gemini / Claude / GPT 双窗口实时剩余额度）；
+3. **本地加密多账号管理与切号**（Windows DPAPI / macOS 钥匙串 / Linux 密钥环加密存储）。
 
 ### 面板显示效果示意
 
 ```text
 ┌────────────────────────────────────┐
-│ 你的昵称        [Pro] [账号(2)] [↻] │  ← 彩色渐变文字 + 套餐 + 账号管理 + 刷新
-│ yourname@gmail.com                 │
+│ 你的昵称           [Pro] [中] [↻]  │  ← 彩色渐变文字 + 套餐 + 中/英热切 + 刷新
+│ yourname@gmail.com        [账号(2)] │  ← 邮箱 + 本地加密多账号管理抽屉
 ├────────────────────────────────────┤
 │ 上下文 · gemini-4-neon  28.8% (288k/1M)
 │ ██████░░░░░░░░░░░░░░░░░░░░░░░░░░░░ │
@@ -43,11 +46,11 @@
 
 ## 核心特色
 
-- **顶部彩色渐变账号栏 + 本地加密多账号管理与切号**：一眼看清当前登录账号、邮箱和套餐；点击右上角 **`账号`** 按钮即可在面板内展开本地加密账号库（支持「保存当前账号」、自定义备注、置顶、删除、一键切换凭据及切号前回滚），也支持脱离界面直接通过 `node accounts.js` CLI 管理。全程零明文落盘（Windows DPAPI `CurrentUser` / macOS Keychain / Linux `secret-tool`），不新增任何本地 HTTP 监听端口。
+- **内置全界面零改包中文汉化（单项目搞定，无需再装第三方汉化器）**：内置 1,640+ 条 MIT 精选中文 UI 词库与 25+ 动态句式规则（覆盖侧边栏、设置全分类、自动化、插件市场、对话工具栏、Swarm 协同及**左侧对话栏右键菜单**），通过 `MutationObserver` 实时翻译并严格隔离代码编辑区、文件查看器、用户输入与 AI 回复正文；点击面板右上角 **`中` / `EN`** 可零延迟热切中英文（若本机已自行运行外部 `antigravity-hans`，也会自动退让为互补补丁模式，互不冲突）。
+- **顶部彩色渐变账号栏 + 本地加密多账号管理与切号**：一眼看清当前登录账号、邮箱和套餐；点击 **`账号(N)`** 按钮即可在面板内展开本地加密账号库（支持「保存当前账号」、自定义备注、置顶、删除、一键切换凭据及切号前回滚），也支持脱离界面直接通过 `node accounts.js` CLI 管理。全程零明文落盘（Windows DPAPI `CurrentUser` / macOS Keychain / Linux `secret-tool`），不新增任何本地 HTTP 监听端口。
 - **实时会话上下文监控**：只读解析本机对话数据库，切换对话秒级更新当前模型与上下文占比。
 - **全模型双窗口额度常驻 + 实时强制刷新**：同步展示 **Gemini 额度** 与 **Claude / GPT 额度** 的「5 小时」和「每周」剩余百分比及重置倒计时；检测到对话 Token 变动或切号时自动触发 `forceRefresh: true` 云端刷新（10 秒防抖），平时每 30 秒自动强制同步，面板右上角还提供 `↻` 按钮一键立即刷新（**无需打开设置页**也能保持准确）。
 - **深浅主题自动适配**：自动跟随客户端浅色/深色主题——浅色模式呈现纯白底 + 纯黑不透明字体与进度条，深色模式自动切换暗底亮字，账号栏始终为彩色渐变。
-- **与 `antigravity-hans` 汉化完美共存 + 遗漏汉化补全**：Windows 安装脚本会自动检测本机是否安装了 `antigravity-hans` 中文启动器；若已安装，自动合并到桌面 **「Antigravity 中文」** 快捷方式，双击一次同时启用界面汉化与中文额度面板，后台独立使用 `node.exe` 运行，彻底杜绝闪退冲突。同时在中文界面下自动补全「设置（外观 / 模型 / 环境）」「自动化」页面以及「左侧对话栏右键菜单」中尚未覆盖的英文词条（仅作用于设置弹窗、自动化视图与右键菜单，不改动对话内容）。
 - **跨版本自适配 + 安全更新提醒**：自动定位左侧栏纵向容器防排版错位、多级接口自动降级、后端新增模型组自动动态展示；后台每 6 小时检查一次新 Release 并在面板底部提醒（不静默自动执行远程代码），用户确认后一行命令即可带 SHA-256 与语法校验安全升级。
 
 ---
@@ -80,10 +83,8 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 **安装完成后的使用步骤：**
 1. **完全退出**当前运行的 Antigravity（包括右下角系统托盘图标里的退出）。
-2. 双击桌面快捷方式重新打开：
-   - 如果你本机装了 `antigravity-hans` 汉化器：直接双击原来的 **「Antigravity 中文」**（安装器已自动合并）。
-   - 如果你用的是官方原版客户端：双击新建的 **「Antigravity (Tokens HUD)」**。
-3. 打开后稍等 2–3 秒，左侧栏「设置」按钮上方就会自动出现中文额度面板。
+2. 双击桌面新建的 **「Antigravity 中文」** 快捷方式打开客户端（无需再安装任何其他汉化工具）。
+3. 打开后稍等 2–3 秒，整个客户端界面即自动切换为简体中文，左侧栏「设置」按钮上方同时出现中文额度与多账号面板。
 
 ### macOS / Linux
 
@@ -101,7 +102,7 @@ cd antigravity-tokens-hud-cn
 bash ./install.sh
 ```
 
-- **macOS 使用方式**：安装脚本会自动配置 LaunchAgent 后台自启（补齐完整 `PATH`），并在桌面生成一键启动器 **「Antigravity (中文额度面板).command」**。请先按 `Cmd+Q` 完全退出 Antigravity，再双击该桌面图标即可自动以 `127.0.0.1` + 随机高端口启动（如本机装有 `antigravity-hans` 也会自动优先调用）。*(注：macOS 分支已完成代码加固与语法校验，暂未在物理 Mac 上实机验证，欢迎提 Issue 反馈。)*
+- **macOS 使用方式**：安装脚本会自动配置 LaunchAgent 后台自启（补齐完整 `PATH`），并在桌面生成一键启动器 **「Antigravity (中文额度面板).command」**。请先按 `Cmd+Q` 完全退出 Antigravity，再双击该桌面图标即可自动以 `127.0.0.1` + 随机高端口启动官方客户端并自动启用**全界面中文汉化 + 中文额度面板 + 多账号管理**（无需再安装 `antigravity-hans`，不修改 `Antigravity.app` 签名）。*(注：macOS 分支已完成代码加固与语法校验，欢迎在物理 Mac 上使用并提 Issue 反馈。)*
 - **Linux 使用方式**：启动客户端时需附带本机调试端口参数，建议绑定 `127.0.0.1` 并使用随机高端口，例如：`--remote-debugging-address=127.0.0.1 --remote-debugging-port=59123`。
 
 ---
@@ -185,8 +186,8 @@ bash ~/.antigravity-tokens-hud/uninstall.sh
 **Q：会修改 Antigravity 官方安装文件或导致无法更新吗？**  
 不会。本工具全程不改写 `app.asar` 或任何官方程序文件，官方正常自动更新即可。
 
-**Q：之前装过 `antigravity-hans` 汉化，会冲突或闪退吗？**  
-不会。后台守护进程使用独立的 `node.exe`（不借用 `Antigravity.exe` 进程名），不会触发 `antigravity-hans` 的“客户端已在运行”误判；安装脚本还会自动合并桌面「Antigravity 中文」快捷方式。
+**Q：还需要另外安装 `antigravity-hans` 吗？**  
+不需要。从 `v1.3.0` 起本项目已完整内置零改包全界面中文汉化引擎（含 `中 / EN` 一键热切），新设备只需安装这一个项目即可。如果你本机此前已装过并仍在运行 `antigravity-hans`，内置引擎也会自动切换为互补模式，互不冲突。
 
 **Q：上下文上限为什么显示 `1M`？**  
 本地对话数据库只记录已用 Token，脚本默认按 `1M` 基准换算百分比；如果所用模型实际窗口不同，该百分比仅供参考。
@@ -221,6 +222,7 @@ bash ~/.antigravity-tokens-hud/uninstall.sh
 ## 致谢与开源协议
 
 - 实时侧栏 HUD 框架基于 [myslithell/antigravity-tokens-hud](https://github.com/myslithell/antigravity-tokens-hud)（MIT 协议）二次开发并深度中文化增强；
-- 合规会话捕获与多账号切换设计借鉴自 [BoyGR/antigravity-account-switcher](https://github.com/BoyGR/antigravity-account-switcher)（MIT 协议）。
+- 合规会话捕获与多账号切换设计借鉴自 [BoyGR/antigravity-account-switcher](https://github.com/BoyGR/antigravity-account-switcher)（MIT 协议）；
+- 内置零改包运行时中文汉化引擎与精选中文 UI 词库借鉴并融合自 [guuguo/antigravity-zh-launcher](https://github.com/guuguo/antigravity-zh-launcher)（MIT 协议）与 [qqxpee/antigravity2-cn](https://github.com/qqxpee/antigravity2-cn)（MIT 协议）。
 
 感谢上述原作者的开源工作。本项目以 [MIT License](LICENSE) 开源发布。

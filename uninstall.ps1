@@ -22,14 +22,19 @@ $ws = New-Object -ComObject WScript.Shell
 
 $cnLnk = Join-Path $desktop "Antigravity 中文.lnk"
 $hansExe = "$env:LOCALAPPDATA\Programs\antigravity-hans\antigravity-hans.exe"
-if ((Test-Path $cnLnk) -and (Test-Path $hansExe)) {
+if (Test-Path $cnLnk) {
     $l = $ws.CreateShortcut($cnLnk)
     if ($l.Arguments -like "*launch-antigravity*.vbs*") {
-        $l.TargetPath = $hansExe
-        $l.Arguments = "--app --nogui"
-        $l.WorkingDirectory = Split-Path $hansExe
-        $l.Save()
-        Write-Host "[OK] 已将桌面「Antigravity 中文」快捷方式还原为 antigravity-hans" -ForegroundColor Green
+        if (Test-Path $hansExe) {
+            $l.TargetPath = $hansExe
+            $l.Arguments = "--app --nogui"
+            $l.WorkingDirectory = Split-Path $hansExe
+            $l.Save()
+            Write-Host "[OK] 已将桌面「Antigravity 中文」快捷方式还原为 antigravity-hans" -ForegroundColor Green
+        } else {
+            Remove-Item $cnLnk -Force
+            Write-Host "[OK] 已移除桌面快捷方式：Antigravity 中文" -ForegroundColor Green
+        }
     }
 }
 

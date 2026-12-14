@@ -28,7 +28,7 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 
 mkdir -p "$INSTALL_DIR"
-FILES=(index.js accounts.js client_widget.js token_stats.py package.json update.js uninstall.sh)
+FILES=(index.js i18n_zh.js accounts.js client_widget.js token_stats.py package.json update.js uninstall.sh)
 if [[ "$(uname -s)" == "Darwin" ]]; then
   FILES+=(launch-mac.command)
 fi
